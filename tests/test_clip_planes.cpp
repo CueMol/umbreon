@@ -189,6 +189,34 @@ int main() {
                 f.color[kCenterRgba + 1] < 1e-4f);
   }
 
+  // Winding count (ClipCapStyle::winding): two overlapping closed cubes of
+  // one group (the second moved by (0.5, 0, 0.5), so no faces coincide). The
+  // center ray starts inside both: the parity count sees an even number of
+  // crossings (no cap), the winding count their union (cap).
+  {
+    auto overlapped = [&](bool winding) {
+      umbreon::Scene sc = capScene(umbreon::ClipCapMode::Solid);
+      sc.mesh = umbreon::Mesh{};
+      umbreon::Mesh m = cube();
+      const umbreon::Mesh b = cube();
+      const std::uint32_t base = std::uint32_t(m.positions.size());
+      for (const umbreon::Vec3& p : b.positions)
+        m.positions.push_back(p + umbreon::Vec3{0.5f, 0.0f, 0.5f});
+      m.normals.insert(m.normals.end(), b.normals.begin(), b.normals.end());
+      m.colors.insert(m.colors.end(), b.colors.begin(), b.colors.end());
+      for (std::uint32_t i : b.index) m.index.push_back(base + i);
+      sc.clipCapMesh = m;
+      sc.groupClipCap[0].winding = winding;
+      return umbreon::render(sc, o);
+    };
+    const umbreon::FrameResult fp = overlapped(false);
+    const umbreon::FrameResult fw = overlapped(true);
+    s.check("cap parity: the overlap of two solids is a hole",
+            fp.color[kCenterRgba + 1] < 1e-4f);
+    s.check("cap winding: the overlap is capped (the union)",
+            approx(fw.color[kCenterRgba + 1], capLit, 1e-3f));
+  }
+
   // Sphere caps (ClipCapStyle::prims): two overlapping spheres cut through
   // their centers split along the radical plane (x = 0.24), not halfway
   // between the centers (x = -0.05): the center pixel (x = 0) is inside both

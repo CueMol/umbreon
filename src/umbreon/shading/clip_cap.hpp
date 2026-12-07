@@ -4,10 +4,12 @@
 // plane cuts a capped closed solid, the primary ray sees a flat cap at the
 // plane instead of the inside of the surface.
 //
-// The cap is found per ray by parity: the crossings of the ray with each
-// group's solid behind the near plane are counted, and an odd count means the
-// ray enters the slab inside that solid. This is the same test as the stencil
-// count of the interactive GL view, so the two draw the same cap shape.
+// The cap is found per ray by counting the crossings of the ray with each
+// group's solid behind the near plane: by parity (an odd count means the ray
+// enters the slab inside that solid) or, for a group with
+// ClipCapStyle::winding, by the winding sum (not 0 means inside). These are
+// the same tests as the stencil counts of the interactive GL view, so the two
+// draw the same cap shape.
 #pragma once
 
 #include <algorithm>
@@ -40,7 +42,7 @@ inline ClipCapGroups clipCapGroups(const ShadeContext& sc, const Vec3& org,
   // A ray crosses the solids of a few groups at most: a small linear table.
   constexpr int kMaxGroups = 16;
   uint16_t gid[kMaxGroups];
-  uint8_t odd[kMaxGroups];
+  int cnt[kMaxGroups];  // parity (0 / 1) or winding sum, per the group's style
   int n = 0;
 
   RTCRayHit rh;
@@ -71,10 +73,15 @@ inline ClipCapGroups clipCapGroups(const ShadeContext& sc, const Vec3& org,
     while (i < n && gid[i] != g) ++i;
     if (i == n && n < kMaxGroups) {
       gid[n] = g;
-      odd[n] = 0;
+      cnt[n] = 0;
       ++n;
     }
-    if (i < n) odd[i] ^= 1u;
+    if (i < n) {
+      if ((*sc.clipCap)[g].winding)
+        cnt[i] += (rh.hit.Ng_x * rd.x + rh.hit.Ng_y * rd.y + rh.hit.Ng_z * rd.z < 0.0f) ? 1 : -1;
+      else
+        cnt[i] ^= 1;
+    }
     // Step past this crossing by the scale-adaptive self-intersection epsilon
     // of the transparency walk: the neighbor of a shared edge or vertex, hit
     // at nearly the same t, is the same crossing and must not count twice.
@@ -85,8 +92,10 @@ inline ClipCapGroups clipCapGroups(const ShadeContext& sc, const Vec3& org,
     constexpr float kUlpEps = 0x1.0fp-21f;
     rh.ray.tnear = t + epsScale * kUlpEps;
   }
+  // (the sign of a winding sum depends on the facing convention; only "not 0"
+  // matters)
   for (int i = 0; i < n; ++i) {
-    if (!odd[i]) continue;
+    if (cnt[i] == 0) continue;
     const bool behind = (*sc.clipCap)[gid[i]].meshBehind;
     int& best = behind ? out.back : out.front;
     if (int(gid[i]) > best) best = gid[i];
