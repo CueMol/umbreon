@@ -189,5 +189,37 @@ int main() {
                 f.color[kCenterRgba + 1] < 1e-4f);
   }
 
+  // Sphere caps (ClipCapStyle::prims): two overlapping spheres cut through
+  // their centers split along the radical plane (x = 0.24), not halfway
+  // between the centers (x = -0.05): the center pixel (x = 0) is inside both
+  // and shows the large red sphere, whose power distance there is the least.
+  {
+    umbreon::Scene sc;
+    sc.camera = makeOrthoCam();
+    sc.lights.push_back(makeKeyLight());
+    sc.background = bg;
+    sc.clipNear = 10.0f;
+    umbreon::Sphere a;
+    a.center = {-0.6f, 0.0f, 0.0f};
+    a.radius = 1.0f;
+    a.color = red;
+    a.material = mat;
+    umbreon::Sphere b = a;
+    b.center = {0.5f, 0.0f, 0.0f};
+    b.radius = 0.6f;
+    b.color = umbreon::Vec4{0.0f, 1.0f, 0.0f, 1.0f};
+    sc.spheres = {a, b};
+    umbreon::ClipCapStyle st;
+    st.prims = umbreon::ClipCapPrimMode::Own;
+    sc.groupClipCap.push_back(st);
+    umbreon::FrameResult f = umbreon::render(sc, o);
+    const std::size_t right = (2 * 5 + 3) * 4;  // x = 0.8: inside b only
+    s.check("sphere caps: the least power distance wins",
+            approx(f.color[kCenterRgba], capLit, 1e-3f) &&
+                f.color[kCenterRgba + 1] < 1e-4f);
+    s.check("sphere caps: own color beyond the radical plane",
+            approx(f.color[right + 1], capLit, 1e-3f) && f.color[right] < 1e-4f);
+  }
+
   return s.report();
 }

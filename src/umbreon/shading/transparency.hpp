@@ -456,11 +456,11 @@ inline GBufProbe probeGBuffer(const ShadeContext& sc, const Vec3& org,
   const ClipT clip = clipRangeT(sc, rd, camDir);
   // Slab cap: mirrors integratePixel's cap pixel.
   if (clip.on && clip.tnear > 0.0f) {
-    const int capGroup = clipCapGroup(sc, org, rd, clip.tnear);
-    if (capGroup >= 0) {
+    const ClipCapHit cap = clipCapFind(sc, org, rd, clip.tnear);
+    if (cap.found()) {
       g.normal = camDir * -1.0f;
       g.viewZ = clip.tnear * dot(rd, camDir);
-      g.objectId = static_cast<uint32_t>(capGroup) << 2;
+      g.objectId = static_cast<uint32_t>(cap.group) << 2;
       g.materialId = 0u;
       g.surfAlpha = 1.0f;
       g.clipCut = 1;
@@ -585,16 +585,17 @@ inline GBufProbe probeGBuffer(const ShadeContext& sc, const Vec3& org,
   return g;
 }
 
-// The pixel of a slab cap (clipCapGroup): an opaque surface at the near
+// The pixel of a slab cap (clipCapFind): an opaque surface at the near
 // plane, so nothing else along the ray is traced. It is the first hit of the
 // G-buffer, marked as a clip cut so the stroke edge pass draws no line along
 // the cut; it seeds no GI (firstGeomID stays the background sentinel).
-inline PixelResult clipCapPixel(const ShadeContext& sc, int group,
+inline PixelResult clipCapPixel(const ShadeContext& sc, const ClipCapHit& cap,
                                 const Vec3& org, const Vec3& rd,
                                 const Vec3& camDir, float t, uint32_t px,
                                 uint32_t py) {
+  const int group = cap.group;
   const Vec3 P = org + rd * t;
-  const HitShade hs = shadeClipCap(sc, group, P, rd, camDir, px, py);
+  const HitShade hs = shadeClipCap(sc, cap, P, rd, camDir, px, py);
   PixelResult r;
   r.r = hs.color.x;
   r.g = hs.color.y;
@@ -677,9 +678,9 @@ inline PixelResult integratePixel(const ShadeContext& sc, const Vec3& org,
   // Slab cap: the near plane cuts a capped solid here, so the cap is the
   // nearest surface the ray can have.
   if (clip.on && clip.tnear > 0.0f) {
-    const int capGroup = clipCapGroup(sc, org, rd, clip.tnear);
-    if (capGroup >= 0)
-      return clipCapPixel(sc, capGroup, org, rd, camDir, clip.tnear, px, py);
+    const ClipCapHit cap = clipCapFind(sc, org, rd, clip.tnear);
+    if (cap.found())
+      return clipCapPixel(sc, cap, org, rd, camDir, clip.tnear, px, py);
   }
 
   const float kOpaque = 1.0f - 1e-4f;  // opacity at/above this == opaque

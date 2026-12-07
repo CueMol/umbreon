@@ -1,6 +1,7 @@
 #include "render/scene_build.hpp"
 
 #include <algorithm>
+#include <cmath>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -183,8 +184,138 @@ BuiltScene buildEmbreeScene(RTCDevice device, const Scene& scene,
   return out;
 }
 
+namespace {
+
+// BuiltScene::capPrims: the capped spheres and cylinders whose section by the
+// near plane is not empty, with the 2D bounds of the section on the plane.
+void buildClipCapPrims(const Scene& scene, BuiltScene& out) {
+  auto style = [&](uint16_t g) -> const ClipCapStyle* {
+    if (g >= scene.groupClipCap.size()) return nullptr;
+    const ClipCapStyle& st = scene.groupClipCap[g];
+    return st.prims == ClipCapPrimMode::Off ? nullptr : &st;
+  };
+  auto capColor = [](const ClipCapStyle& st, const Vec4& own) {
+    const Vec4& c = st.prims == ClipCapPrimMode::Solid ? st.primColor : own;
+    return Vec3{c.x, c.y, c.z};
+  };
+
+  BuiltScene::CapPrimIndex& ix = out.capPrims;
+  const Camera& cam = scene.camera;
+  const Vec3 dir = normalize(cam.direction);
+  ix.right = normalize(cross(dir, cam.up));
+  ix.up = normalize(cross(ix.right, dir));
+  // The near plane: view-z (along dir from the camera position) = clipNear
+  ix.origin = cam.position + dir * scene.clipNear;
+  auto planeZ = [&](const Vec3& p) { return dot(p - ix.origin, dir); };
+  auto planeUV = [&](const Vec3& p, float& u, float& v) {
+    u = dot(p - ix.origin, ix.right);
+    v = dot(p - ix.origin, ix.up);
+  };
+
+  struct Rect { float u0, v0, u1, v1; };
+  std::vector<Rect> rects;
+  for (const Sphere& sp : scene.spheres) {
+    const ClipCapStyle* st = style(sp.group);
+    if (st == nullptr || sp.fromEdgeMacro || !(sp.radius > 0.0f)) continue;
+    const float dz = planeZ(sp.center);
+    if (std::fabs(dz) >= sp.radius) continue;
+    const float rc = std::sqrt(sp.radius * sp.radius - dz * dz);
+    float u, v;
+    planeUV(sp.center, u, v);
+    BuiltScene::CapPrim cp;
+    cp.a = sp.center;
+    cp.radius = sp.radius;
+    cp.group = sp.group;
+    cp.color = capColor(*st, sp.color);
+    cp.material = sp.material;
+    ix.prims.push_back(cp);
+    rects.push_back(Rect{u - rc, v - rc, u + rc, v + rc});
+  }
+  for (const Cylinder& cy : scene.cylinders) {
+    const ClipCapStyle* st = style(cy.group);
+    if (st == nullptr || cy.fromEdgeMacro || cy.noEdge || cy.objEdge != 0 ||
+        !(cy.radius > 0.0f))
+      continue;
+    // The part of the axis within radius of the plane: |z(t)| <= r
+    const float z0 = planeZ(cy.p0), z1 = planeZ(cy.p1), r = cy.radius;
+    float t0 = 0.0f, t1 = 1.0f;
+    const float dz = z1 - z0;
+    if (std::fabs(dz) > 1.0e-12f) {
+      float ta = (-r - z0) / dz, tb = (r - z0) / dz;
+      if (ta > tb) std::swap(ta, tb);
+      t0 = std::max(t0, ta);
+      t1 = std::min(t1, tb);
+    } else if (std::fabs(z0) > r) {
+      continue;
+    }
+    if (t0 > t1) continue;
+    float ua, va, ub, vb;
+    planeUV(cy.p0 + (cy.p1 - cy.p0) * t0, ua, va);
+    planeUV(cy.p0 + (cy.p1 - cy.p0) * t1, ub, vb);
+    BuiltScene::CapPrim cp;
+    cp.a = cy.p0;
+    cp.b = cy.p1;
+    cp.radius = r;
+    cp.isCyl = true;
+    cp.group = cy.group;
+    cp.color = capColor(*st, cy.color);
+    cp.material = cy.material;
+    ix.prims.push_back(cp);
+    rects.push_back(Rect{std::min(ua, ub) - r, std::min(va, vb) - r,
+                         std::max(ua, ub) + r, std::max(va, vb) + r});
+  }
+  if (ix.prims.empty()) return;
+
+  // Uniform grid: a cell about the mean section size, at most 1024 a side
+  float bu0 = rects[0].u0, bv0 = rects[0].v0, bu1 = rects[0].u1,
+        bv1 = rects[0].v1, mean = 0.0f;
+  for (const Rect& q : rects) {
+    bu0 = std::min(bu0, q.u0);
+    bv0 = std::min(bv0, q.v0);
+    bu1 = std::max(bu1, q.u1);
+    bv1 = std::max(bv1, q.v1);
+    mean += std::max(q.u1 - q.u0, q.v1 - q.v0);
+  }
+  mean /= float(rects.size());
+  const float ext = std::max(bu1 - bu0, bv1 - bv0);
+  ix.cell = std::max({mean, ext / 1024.0f, 1.0e-6f});
+  ix.u0 = bu0;
+  ix.v0 = bv0;
+  ix.nu = std::max(1, int(std::ceil((bu1 - bu0) / ix.cell)));
+  ix.nv = std::max(1, int(std::ceil((bv1 - bv0) / ix.cell)));
+  auto cellRange = [&](const Rect& q, int& i0, int& j0, int& i1, int& j1) {
+    i0 = std::clamp(int((q.u0 - ix.u0) / ix.cell), 0, ix.nu - 1);
+    j0 = std::clamp(int((q.v0 - ix.v0) / ix.cell), 0, ix.nv - 1);
+    i1 = std::clamp(int((q.u1 - ix.u0) / ix.cell), 0, ix.nu - 1);
+    j1 = std::clamp(int((q.v1 - ix.v0) / ix.cell), 0, ix.nv - 1);
+  };
+  const std::size_t ncell = std::size_t(ix.nu) * std::size_t(ix.nv);
+  std::vector<uint32_t> count(ncell + 1, 0u);
+  for (const Rect& q : rects) {
+    int i0, j0, i1, j1;
+    cellRange(q, i0, j0, i1, j1);
+    for (int j = j0; j <= j1; ++j)
+      for (int i = i0; i <= i1; ++i) ++count[std::size_t(j) * ix.nu + i];
+  }
+  ix.cellStart.assign(ncell + 1, 0u);
+  for (std::size_t c = 0; c < ncell; ++c)
+    ix.cellStart[c + 1] = ix.cellStart[c] + count[c];
+  ix.cellItems.assign(ix.cellStart[ncell], 0u);
+  std::vector<uint32_t> fill(ix.cellStart.begin(), ix.cellStart.end() - 1);
+  for (std::size_t k = 0; k < rects.size(); ++k) {
+    int i0, j0, i1, j1;
+    cellRange(rects[k], i0, j0, i1, j1);
+    for (int j = j0; j <= j1; ++j)
+      for (int i = i0; i <= i1; ++i)
+        ix.cellItems[fill[std::size_t(j) * ix.nu + i]++] = uint32_t(k);
+  }
+}
+
+}  // namespace
+
 void buildClipCapScene(RTCDevice device, const Scene& scene, BuiltScene& out) {
   if (!scene.clipCapEnabled()) return;
+  buildClipCapPrims(scene, out);
   const Mesh& m = scene.clipCapMesh;
   auto capped = [&](uint16_t g) {
     return g < scene.groupClipCap.size() &&

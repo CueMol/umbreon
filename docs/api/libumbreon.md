@@ -278,7 +278,7 @@ RenderTask renderAsync(Scene scene, RenderOptions opt);  // 即 return（scene/o
 | `assumedGamma` | `float` | POV `assumed_gamma`。出力 RGB を `pow(c, gamma)`（既定 1.0 = 無変換） |
 | `groupBlend` | `vector<GroupBlend>` | section の group alpha。**同じ alpha の entry は 1 つの veil** としてまとめられ（許容 1e-4、最初に現れた entry が veil の alpha とパス順を決める）、`render()` が veil 毎の不透明パスを追加レンダリングして、最終（表示エンコード後の）フレームを blendpng と等価にブレンドする: `out = (1-Σaᵢ)·render(全 blend グループ除外) + Σaᵢ·render(veil i のみ表示)`（i は **veil** を走る）。パス数 = **異なる alpha の数** + 1。異なる alpha の総和が 1 を超えると背景係数は負になり（意図された値）、veil が**重なった**画素ではその負係数が背後を反転させる（暗いインクが周囲より明るくなる）。`render()` はこの場合に警告を 1 行出す |
 | `clipCapMesh` | `Mesh` | slab の蓋（clip cap）を数える閉じた立体。描画はされず、一次光線の交点を数えるだけ。`triGroupId` で `groupClipCap` の group を指す。下記 |
-| `groupClipCap` | `vector<ClipCapStyle>` | group ごとの蓋の塗り方（`mode` = `Off` / `Solid` / `Grid`、`color`、`material`、`grid`）。空 or 全て `Off` なら蓋無し（`clipCapEnabled()`） |
+| `groupClipCap` | `vector<ClipCapStyle>` | group ごとの蓋の塗り方（`mode` = `Off` / `Solid` / `Grid`、`color`、`material`、`grid`）と、球・棒の蓋（`prims` = `Off` / `Own` / `Solid`、`primColor`）、立体の蓋を球・棒の蓋の奥に置くか（`meshBehind`）。空 or 全て `Off` なら蓋無し（`clipCapEnabled()`） |
 
 **slab の蓋（`clipCapMesh` / `groupClipCap`）**: view の near clip（`Scene::clipNear`）が閉じた立体を切ったとき、
 切り口を near 面の上の平らな面で塞ぐ。
@@ -291,6 +291,16 @@ RenderTask renderAsync(Scene scene, RenderOptions opt);  // 即 return（scene/o
 - 蓋の点からの影・AO の光線は打たない（全て切り取られた手前側へ出るので、影無し・遮蔽無しとして扱う）。
   GI では蓋は gather せず、ambient の代わりに、遮るもの無しの半球の環境光（sky / ground）を閉じた式で足す。
 - 蓋の pixel は `clipCut` 扱い（切り口に輪郭線を引かない）。veil のパスでは、隠す group の蓋も消える。
+- **球・棒の蓋**（`ClipCapStyle::prims`）: その group の `spheres` / `cylinders` は、断面を式で求めて自分で蓋をする
+  （`clipCapMesh` は要らない）。`Own` は球・棒それぞれの色、`Solid` は `primColor`。material は球・棒のもの。
+  棒は両端が平らな閉じた円柱として扱う。`fromEdgeMacro` の球・棒、線から作った棒（`noEdge`）、object-space の
+  輪郭線には蓋は無い。
+  - 判定: render の初めに、near 面にかかる球・棒だけを集め、near 面の上の 2D の一様な格子に入れる。一次光線ごとに、
+    near 面の点 P の cell の球・棒を調べる。
+  - 重なり: 球は power distance `|P - c|² - r²`、棒は「軸からの距離² - r²」が一番小さいものが見える（重なった原子の
+    断面は 2 球の根面で分かれる）。
+  - 優先の順: 立体の蓋（`meshBehind` が false）、球、棒、立体の蓋（`meshBehind` が true）。CueMol の画面の depth の
+    帯と同じ順。
 
 > 補足: `Scene::ambientIntensity` と `Scene::aoDistance` は `render()` からは**直接読まれない**
 > （CLI/ビルダ用のキャリア）。CueMol からは環境光は `ambientColor`、AO 半径は
