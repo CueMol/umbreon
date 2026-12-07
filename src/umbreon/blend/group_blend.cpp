@@ -89,6 +89,12 @@ void applyHideGroups(const Scene& s, const std::vector<uint8_t>& hide,
   out.cylinders.clear();
   for (const Cylinder& cy : s.cylinders)
     if (!hidden(cy.group)) out.cylinders.push_back(cy);
+  // A hidden group draws no slab cap either (its cap solid stays in
+  // clipCapMesh; the cap count scene skips groups whose cap is Off).
+  out.groupClipCap = s.groupClipCap;
+  for (std::size_t g = 0; g < out.groupClipCap.size(); ++g)
+    if (hidden(static_cast<uint16_t>(g)))
+      out.groupClipCap[g].mode = ClipCapMode::Off;
 }
 
 /// One veil: the blend entries that share an alpha, and that alpha.

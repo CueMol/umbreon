@@ -277,6 +277,20 @@ RenderTask renderAsync(Scene scene, RenderOptions opt);  // 即 return（scene/o
 | `fog` | `Fog` | POV fog（§4.5）。`fog.enabled` で有効化 |
 | `assumedGamma` | `float` | POV `assumed_gamma`。出力 RGB を `pow(c, gamma)`（既定 1.0 = 無変換） |
 | `groupBlend` | `vector<GroupBlend>` | section の group alpha。**同じ alpha の entry は 1 つの veil** としてまとめられ（許容 1e-4、最初に現れた entry が veil の alpha とパス順を決める）、`render()` が veil 毎の不透明パスを追加レンダリングして、最終（表示エンコード後の）フレームを blendpng と等価にブレンドする: `out = (1-Σaᵢ)·render(全 blend グループ除外) + Σaᵢ·render(veil i のみ表示)`（i は **veil** を走る）。パス数 = **異なる alpha の数** + 1。異なる alpha の総和が 1 を超えると背景係数は負になり（意図された値）、veil が**重なった**画素ではその負係数が背後を反転させる（暗いインクが周囲より明るくなる）。`render()` はこの場合に警告を 1 行出す |
+| `clipCapMesh` | `Mesh` | slab の蓋（clip cap）を数える閉じた立体。描画はされず、一次光線の交点を数えるだけ。`triGroupId` で `groupClipCap` の group を指す。下記 |
+| `groupClipCap` | `vector<ClipCapStyle>` | group ごとの蓋の塗り方（`mode` = `Off` / `Solid` / `Grid`、`color`、`material`、`grid`）。空 or 全て `Off` なら蓋無し（`clipCapEnabled()`） |
+
+**slab の蓋（`clipCapMesh` / `groupClipCap`）**: view の near clip（`Scene::clipNear`）が閉じた立体を切ったとき、
+切り口を near 面の上の平らな面で塞ぐ。
+
+- 判定: 一次光線ごとに、`clipCapMesh` の交点を `clipNear` より奥で（far では止めずに）group 別に全部数え、
+  奇数の group があればその pixel は蓋（複数なら group id の大きい方）。向き（巻き）は見ない。
+  CueMol の画面（stencil の偶奇）と同じ判定。`clipCapMesh` は別の Embree scene に入り、shade されない。
+- 塗り: near 面の上の、視点を向いた平面（法線 = `-camera.direction`）として shade する。色は `Solid` なら `color`、
+  `Grid` なら `grid`（`origin` + i·`du` + j·`dv` の格子点の色 `colors[j*nu+i]`）を双線形補間。
+- 蓋の点からの影・AO の光線は打たない（全て切り取られた手前側へ出るので、影無し・遮蔽無しとして扱う）。
+  GI では蓋は gather せず、ambient の代わりに、遮るもの無しの半球の環境光（sky / ground）を閉じた式で足す。
+- 蓋の pixel は `clipCut` 扱い（切り口に輪郭線を引かない）。veil のパスでは、隠す group の蓋も消える。
 
 > 補足: `Scene::ambientIntensity` と `Scene::aoDistance` は `render()` からは**直接読まれない**
 > （CLI/ビルダ用のキャリア）。CueMol からは環境光は `ambientColor`、AO 半径は

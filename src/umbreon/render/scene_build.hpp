@@ -139,6 +139,12 @@ struct BuiltScene {
   uint32_t sphereMatCount = 0;  // sphere material slots (raw == sphere count)
   uint32_t cylMatCount = 0;     // cyl material slots    (raw == open-cyl count)
   uint32_t cylCapMatCount = 0;  // cylCap material slots (raw == capped-cyl count)
+
+  // Slab cap (Scene::clipCapMesh): a separate committed scene holding only
+  // the triangles of the groups that draw a cap, counted by primary rays and
+  // never shaded. Null when no cap is drawn. Owned like `scene`.
+  RTCScene capScene = nullptr;
+  std::vector<uint16_t> capTriGroup;  // capScene primID -> group
 };
 
 // Build and commit every Embree geometry for `scene` on `device`, returning the
@@ -150,6 +156,12 @@ struct BuiltScene {
 BuiltScene buildEmbreeScene(RTCDevice device, const Scene& scene,
                             bool buildEdgeTables = false,
                             bool forceAxisTables = false);
+
+// Build BuiltScene::capScene / capTriGroup from Scene::clipCapMesh (the
+// triangles of the groups whose cap is not Off). No-op unless
+// Scene::clipCapEnabled(). Throws std::runtime_error on an Embree error,
+// leaving capScene null.
+void buildClipCapScene(RTCDevice device, const Scene& scene, BuiltScene& out);
 
 }  // namespace detail
 }  // namespace umbreon

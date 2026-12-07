@@ -428,6 +428,34 @@ struct GroupBlend {
   float alpha = 1.0f;  // blend weight (CueMol group alpha; blendpng beta)
 };
 
+// Slab cap: how a transparency group (CueMol section) paints the cut face of
+// its closed solid where the near clip plane slices it (Scene::groupClipCap).
+//   Off    no cap (the default): the cut shows the inside of the surface.
+//   Solid  one color (ClipCapStyle::color).
+//   Grid   colors looked up in ClipCapStyle::grid (bilinear), so the cap is
+//          colored like the surface around it.
+enum class ClipCapMode : uint8_t { Off = 0, Solid = 1, Grid = 2 };
+
+// Regular grid of colors on the near clip plane: the color of grid point
+// (i, j) is colors[j * nu + i] at origin + i * du + j * dv. A cap point is
+// projected onto (du, dv) and interpolated bilinearly; points outside the
+// grid take the nearest edge value.
+struct ClipCapGrid {
+  Vec3 origin;
+  Vec3 du{1.0f, 0.0f, 0.0f};
+  Vec3 dv{0.0f, 1.0f, 0.0f};
+  int nu = 0;
+  int nv = 0;
+  std::vector<Vec4> colors;
+};
+
+struct ClipCapStyle {
+  ClipCapMode mode = ClipCapMode::Off;
+  Vec4 color{1.0f, 1.0f, 1.0f, 1.0f};  // Solid: rgb (alpha is ignored)
+  Material material;                   // finish of the cap face
+  ClipCapGrid grid;                    // Grid: the colors
+};
+
 // --------------------------------------------------------------------------
 // Scene description (parser/builder output, renderer input)
 // --------------------------------------------------------------------------
@@ -512,6 +540,31 @@ struct Scene {
   bool clipEnabled() const {
     return clipNear > -std::numeric_limits<float>::infinity() ||
            clipFar < std::numeric_limits<float>::infinity();
+  }
+
+  // Slab cap (needs clipNear). clipCapMesh holds, per transparency group
+  // (triGroupId), the CLOSED solid whose cut by the near plane is capped. It
+  // is never drawn: a primary ray counts its crossings of each group's solid
+  // behind the near plane, and an odd count means the ray starts inside that
+  // solid, so the pixel shows the cap -- a plane at clipNear facing the
+  // camera, painted per groupClipCap[group]. Normals and colors of
+  // clipCapMesh are not read; only positions, index and triGroupId. The
+  // solid may differ from what the group draws (a surface shown only in
+  // part still caps its whole solid). When the solids of several groups
+  // overlap, the highest group id wins.
+  // The cap is lit by the lights and the ambient term only: its shadow and
+  // AO rays would all leave toward the camera side, where the geometry the
+  // near plane removed is ignored, so they are not traced. The cap casts no
+  // shadow and is not seen by secondary rays. A cap pixel is marked as a
+  // clip cut (no stroke edge line along the cut).
+  Mesh clipCapMesh;
+  std::vector<ClipCapStyle> groupClipCap;
+  bool clipCapEnabled() const {
+    if (!(clipNear > -std::numeric_limits<float>::infinity())) return false;
+    if (clipCapMesh.triangleCount() == 0) return false;
+    for (const ClipCapStyle& s : groupClipCap)
+      if (s.mode != ClipCapMode::Off) return true;
+    return false;
   }
 
   // Group-alpha (section) transparency realized as a blendpng-equivalent

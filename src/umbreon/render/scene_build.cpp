@@ -1,5 +1,6 @@
 #include "render/scene_build.hpp"
 
+#include <algorithm>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -180,6 +181,58 @@ BuiltScene buildEmbreeScene(RTCDevice device, const Scene& scene,
     throw;
   }
   return out;
+}
+
+void buildClipCapScene(RTCDevice device, const Scene& scene, BuiltScene& out) {
+  if (!scene.clipCapEnabled()) return;
+  const Mesh& m = scene.clipCapMesh;
+  auto capped = [&](uint16_t g) {
+    return g < scene.groupClipCap.size() &&
+           scene.groupClipCap[g].mode != ClipCapMode::Off;
+  };
+  const std::size_t ntri = m.triangleCount();
+  std::vector<unsigned int> tris;
+  std::vector<uint16_t> grp;
+  tris.reserve(ntri * 3);
+  grp.reserve(ntri);
+  for (std::size_t t = 0; t < ntri; ++t) {
+    const uint16_t g = m.groupForTri(t);
+    if (!capped(g)) continue;
+    for (int k = 0; k < 3; ++k)
+      tris.push_back(m.cornerVertex(t * 3 + static_cast<std::size_t>(k)));
+    grp.push_back(g);
+  }
+  if (grp.empty()) return;
+
+  RTCScene cs = rtcNewScene(device);
+  try {
+    rtcSetSceneFlags(cs, RTC_SCENE_FLAG_ROBUST);
+    RTCGeometry g = rtcNewGeometry(device, RTC_GEOMETRY_TYPE_TRIANGLE);
+    auto* pos = static_cast<float*>(
+        rtcSetNewGeometryBuffer(g, RTC_BUFFER_TYPE_VERTEX, 0, RTC_FORMAT_FLOAT3,
+                                3 * sizeof(float), m.vertexCount()));
+    for (std::size_t v = 0; v < m.vertexCount(); ++v) {
+      pos[v * 3 + 0] = m.positions[v].x;
+      pos[v * 3 + 1] = m.positions[v].y;
+      pos[v * 3 + 2] = m.positions[v].z;
+    }
+    auto* idx = static_cast<unsigned int*>(
+        rtcSetNewGeometryBuffer(g, RTC_BUFFER_TYPE_INDEX, 0, RTC_FORMAT_UINT3,
+                                3 * sizeof(unsigned int), grp.size()));
+    std::copy(tris.begin(), tris.end(), idx);
+    rtcCommitGeometry(g);
+    rtcAttachGeometry(cs, g);
+    rtcReleaseGeometry(g);
+    rtcCommitScene(cs);
+    if (RTCError err = rtcGetDeviceError(device); err != RTC_ERROR_NONE)
+      throw std::runtime_error(std::string("embree cap scene build failed: ") +
+                               rtcErrorString(err));
+  } catch (...) {
+    rtcReleaseScene(cs);
+    throw;
+  }
+  out.capScene = cs;
+  out.capTriGroup = std::move(grp);
 }
 
 }  // namespace detail
