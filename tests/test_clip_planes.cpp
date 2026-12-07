@@ -6,6 +6,7 @@
 // sphere at the origin from an ortho camera at z=10, so the center ray's
 // front hit is at view-z 9 and the interior back-wall hit at view-z 11.
 #include <cstddef>
+#include <cstdint>
 
 #include "render_test_util.hpp"
 #include "test_util.hpp"
@@ -101,6 +102,91 @@ int main() {
     sc.clipNear = 10.0f;
     umbreon::FrameResult f = umbreon::render(sc, o);
     s.check("edges off: clip-cut planes not allocated", f.clipCut.empty());
+  }
+
+  // --- slab cap (Scene::clipCapMesh / groupClipCap). A closed cube
+  // [-1,1]^3 is the cap solid of group 0; the near plane at view-z 10 cuts it
+  // at z = 0, and the center ray starts inside it.
+  auto cube = []() {
+    using umbreon::Vec3;
+    umbreon::Mesh m;
+    const Vec3 c[8] = {{-1, -1, -1}, {1, -1, -1}, {1, 1, -1}, {-1, 1, -1},
+                       {-1, -1, 1},  {1, -1, 1},  {1, 1, 1},  {-1, 1, 1}};
+    const int f[12][3] = {{0, 2, 1}, {0, 3, 2}, {4, 5, 6}, {4, 6, 7},
+                          {0, 1, 5}, {0, 5, 4}, {3, 7, 6}, {3, 6, 2},
+                          {0, 4, 7}, {0, 7, 3}, {1, 2, 6}, {1, 6, 5}};
+    for (const Vec3& p : c) {
+      m.positions.push_back(p);
+      m.normals.push_back(Vec3{0, 0, 1});
+      m.colors.push_back(umbreon::Vec4{1, 1, 1, 1});
+    }
+    for (const auto& t : f)
+      for (int k = 0; k < 3; ++k) m.index.push_back(std::uint32_t(t[k]));
+    return m;
+  };
+  auto capScene = [&](umbreon::ClipCapMode mode) {
+    umbreon::Scene sc;
+    sc.camera = makeOrthoCam();
+    sc.lights.push_back(makeKeyLight());
+    sc.background = bg;
+    sc.mesh = cube();
+    sc.clipCapMesh = cube();
+    sc.clipNear = 10.0f;
+    umbreon::ClipCapStyle st;
+    st.mode = mode;
+    st.color = umbreon::Vec4{0.0f, 1.0f, 0.0f, 1.0f};
+    st.material = mat;
+    sc.groupClipCap.push_back(st);
+    return sc;
+  };
+  // Head-on key light on a plane facing the camera: lit = 0.2 + 0.8 * 0.5.
+  const float capLit = 0.6f;
+
+  // Solid: the center shows the cap color at the near plane, flagged as a
+  // clip cut; a ray beside the cube still sees the background.
+  {
+    umbreon::RenderOptions oe = o;
+    oe.strokeEdges.enable = true;
+    umbreon::FrameResult f =
+        umbreon::render(capScene(umbreon::ClipCapMode::Solid), oe);
+    s.check("cap solid: center is the lit cap color",
+            approx(f.color[kCenterRgba + 1], capLit, 1e-3f) &&
+                f.color[kCenterRgba] < 1e-4f);
+    s.check("cap solid: at the near plane",
+            approx(f.viewZ[kCenterPix], 10.0f, 1e-3f));
+    s.check_eq("cap solid: marked as a clip cut",
+               static_cast<int>(f.clipCut[kCenterPix]), 1);
+    s.check("cap solid: outside the solid stays background",
+            approx(f.color[2], bg.z, 1e-4f));
+  }
+
+  // Grid: the color is interpolated on the plane (red at x = -1, blue at
+  // x = +1, so the center x = 0 is the mix).
+  {
+    umbreon::Scene sc = capScene(umbreon::ClipCapMode::Grid);
+    umbreon::ClipCapGrid& g = sc.groupClipCap[0].grid;
+    g.origin = umbreon::Vec3{-1, -1, 0};
+    g.du = umbreon::Vec3{2, 0, 0};
+    g.dv = umbreon::Vec3{0, 2, 0};
+    g.nu = 2;
+    g.nv = 2;
+    g.colors = {red, {0, 0, 1, 1}, red, {0, 0, 1, 1}};
+    umbreon::FrameResult f = umbreon::render(sc, o);
+    s.check("cap grid: center is the interpolated color",
+            approx(f.color[kCenterRgba], 0.5f * capLit, 1e-3f) &&
+                approx(f.color[kCenterRgba + 2], 0.5f * capLit, 1e-3f));
+  }
+
+  // The cap solid is never drawn: with no visible mesh and the near plane in
+  // front of the cube, the center is background.
+  {
+    umbreon::Scene sc = capScene(umbreon::ClipCapMode::Solid);
+    sc.mesh = umbreon::Mesh{};
+    sc.clipNear = 5.0f;
+    umbreon::FrameResult f = umbreon::render(sc, o);
+    s.check("cap solid not drawn: center is background",
+            approx(f.color[kCenterRgba + 2], bg.z, 1e-4f) &&
+                f.color[kCenterRgba + 1] < 1e-4f);
   }
 
   return s.report();

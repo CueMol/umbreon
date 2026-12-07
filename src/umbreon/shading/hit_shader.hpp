@@ -124,6 +124,9 @@ struct ShadeContext {
   // keep clipping off (byte-identical legacy path).
   float clipNearZ = -std::numeric_limits<float>::infinity();
   float clipFarZ = std::numeric_limits<float>::infinity();
+  // Slab cap styles (Scene::groupClipCap), set only when the cap count scene
+  // (BuiltScene::capScene) was built; null = no cap anywhere.
+  const std::vector<ClipCapStyle>* clipCap = nullptr;
 };
 
 // AO factors for one hit: with the coarse grid active (--ao-res out), try the

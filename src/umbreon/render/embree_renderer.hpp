@@ -78,6 +78,7 @@ class EmbreeRenderer {
   // handle is borrowed and releaseEmbree() must not release it.
   RTCDevice sharedDevice_ = nullptr;
   RTCScene scene_ = nullptr;  // committed BVH; owned, released in releaseEmbree()
+  RTCScene capScene_ = nullptr;  // slab cap count scene; owned like scene_
   // Mesh geometry identity captured at render() time, so occluded() can map an
   // excluded mesh-triangle id to an Embree (geomID, primID) hit. meshGeomID_ is
   // RTC_INVALID_GEOMETRY_ID when the scene has no mesh; meshBaseTriCount_ is the

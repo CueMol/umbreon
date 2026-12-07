@@ -23,6 +23,7 @@
 
 #include "edges/common/outline_depth.hpp"
 #include "render/ray_masks.hpp"
+#include "shading/clip_cap.hpp"
 #include "shading/hit_shader.hpp"
 #include "scene.hpp"
 
@@ -453,6 +454,19 @@ inline GBufProbe probeGBuffer(const ShadeContext& sc, const Vec3& org,
                               const Vec3& rd, const Vec3& camDir) {
   GBufProbe g;
   const ClipT clip = clipRangeT(sc, rd, camDir);
+  // Slab cap: mirrors integratePixel's cap pixel.
+  if (clip.on && clip.tnear > 0.0f) {
+    const int capGroup = clipCapGroup(sc, org, rd, clip.tnear);
+    if (capGroup >= 0) {
+      g.normal = camDir * -1.0f;
+      g.viewZ = clip.tnear * dot(rd, camDir);
+      g.objectId = static_cast<uint32_t>(capGroup) << 2;
+      g.materialId = 0u;
+      g.surfAlpha = 1.0f;
+      g.clipCut = 1;
+      return g;
+    }
+  }
   RTCRayHit rh;
   rh.ray.org_x = org.x;
   rh.ray.org_y = org.y;
@@ -571,6 +585,37 @@ inline GBufProbe probeGBuffer(const ShadeContext& sc, const Vec3& org,
   return g;
 }
 
+// The pixel of a slab cap (clipCapGroup): an opaque surface at the near
+// plane, so nothing else along the ray is traced. It is the first hit of the
+// G-buffer, marked as a clip cut so the stroke edge pass draws no line along
+// the cut; it seeds no GI (firstGeomID stays the background sentinel).
+inline PixelResult clipCapPixel(const ShadeContext& sc, int group,
+                                const Vec3& org, const Vec3& rd,
+                                const Vec3& camDir, float t, uint32_t px,
+                                uint32_t py) {
+  const Vec3 P = org + rd * t;
+  const HitShade hs = shadeClipCap(sc, group, P, rd, camDir, px, py);
+  PixelResult r;
+  r.r = hs.color.x;
+  r.g = hs.color.y;
+  r.b = hs.color.z;
+  r.a = 1.0f;
+  r.depth = t;
+  r.objectId = hs.objectId;
+  r.materialId = hs.materialId;
+  r.worldNormal = hs.normal;
+  r.viewZ = t * dot(rd, camDir);
+  r.albedo = hs.albedo;
+  r.bentNormal = hs.bentNormal;
+  r.worldPos = P;
+  r.firstGroup = group;
+  r.firstOpacity = 1.0f;
+  r.clipCut = sc.opt.strokeEdges.enable ? 1 : 0;
+  r.hatchTone = hs.hatchTone;
+  r.hatchHit = 1;
+  return r;
+}
+
 // Integrate one primary ray (origin `org`, direction `rd`) through the scene,
 // compositing transparency. (px, py) is the hi-res pixel for deterministic
 // secondary-ray sampling; `camDir` is the camera forward axis (normalized) used
@@ -628,6 +673,14 @@ inline PixelResult integratePixel(const ShadeContext& sc, const Vec3& org,
   // clamped to the clip t range, so geometry outside the slab is never
   // composited. Off (the default) leaves the walk byte-identical.
   const ClipT clip = clipRangeT(sc, rd, camDir);
+
+  // Slab cap: the near plane cuts a capped solid here, so the cap is the
+  // nearest surface the ray can have.
+  if (clip.on && clip.tnear > 0.0f) {
+    const int capGroup = clipCapGroup(sc, org, rd, clip.tnear);
+    if (capGroup >= 0)
+      return clipCapPixel(sc, capGroup, org, rd, camDir, clip.tnear, px, py);
+  }
 
   const float kOpaque = 1.0f - 1e-4f;  // opacity at/above this == opaque
   float tnear = clip.tnear;

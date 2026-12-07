@@ -299,6 +299,10 @@ void EmbreeRenderer::releaseEmbree() {
     rtcReleaseScene(scene_);
     scene_ = nullptr;
   }
+  if (capScene_) {
+    rtcReleaseScene(capScene_);
+    capScene_ = nullptr;
+  }
   if (device_) {
     // A shared device belongs to the caller (setSharedDevice); only a device
     // this renderer created is released here.
@@ -1352,6 +1356,9 @@ FrameResult EmbreeRenderer::render(const Scene& scene, const RenderOptions& opt,
   // are released in the destructor / on the next render().
   device_ = device;
   scene_ = built.scene;
+  // Slab cap count scene (Scene::clipCapMesh), owned the same way.
+  buildClipCapScene(device, scene, built);
+  capScene_ = built.capScene;
 
   const Mesh& m = scene.mesh;
 
@@ -1400,6 +1407,7 @@ FrameResult EmbreeRenderer::render(const Scene& scene, const RenderOptions& opt,
   // probeGBuffer; infinite defaults keep the walk byte-identical.
   sc.clipNearZ = scene.clipNear;
   sc.clipFarZ = scene.clipFar;
+  if (built.capScene != nullptr) sc.clipCap = &scene.groupClipCap;
 
   // Per-pixel GI cache seed side-channels (component id / Embree geomID of the
   // first hit). Kept local to render() (not in FrameResult): the cache build
