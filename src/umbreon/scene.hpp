@@ -473,6 +473,13 @@ struct ClipCapStyle {
   // (CueMol's ring plates, whose edges the atoms and bonds cover); false puts
   // it in front of them (a surface, whose cut hides the atoms inside).
   bool meshBehind = false;
+  // How the crossings of the group's solid are counted. false: parity (a
+  // point is inside after an odd number; the faces may run either way, but
+  // closed parts must not overlap). true: winding (a crossing adds +1 or -1
+  // by the side of the face it enters; a point is inside where the sum is
+  // not 0), so overlapping closed parts with consistently oriented faces
+  // make one solid, their union (CueMol's tubes and cartoons).
+  bool winding = false;
 };
 
 // --------------------------------------------------------------------------
@@ -564,8 +571,9 @@ struct Scene {
   // Slab cap (needs clipNear). clipCapMesh holds, per transparency group
   // (triGroupId), the CLOSED solid whose cut by the near plane is capped. It
   // is never drawn: a primary ray counts its crossings of each group's solid
-  // behind the near plane, and an odd count means the ray starts inside that
-  // solid, so the pixel shows the cap -- a plane at clipNear facing the
+  // behind the near plane, and an odd count (a winding sum not 0 for a group
+  // with ClipCapStyle::winding) means the ray starts inside that solid, so
+  // the pixel shows the cap -- a plane at clipNear facing the
   // camera, painted per groupClipCap[group]. Normals and colors of
   // clipCapMesh are not read; only positions, index and triGroupId. The
   // solid may differ from what the group draws (a surface shown only in
