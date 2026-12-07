@@ -449,11 +449,30 @@ struct ClipCapGrid {
   std::vector<Vec4> colors;
 };
 
+// Slab cap of the spheres and cylinders of a transparency group (CueMol atoms
+// and bonds), apart from the cap of its closed solid (ClipCapStyle::mode):
+//   Off    no cap (the default).
+//   Own    each sphere / cylinder caps its section in its own color and
+//          material.
+//   Solid  one color (ClipCapStyle::primColor), in the primitive's material.
+// The section of a sphere or a cylinder is known in closed form, so these
+// caps need no solid in clipCapMesh. A cylinder caps as a closed cylinder
+// with flat ends; an edge-macro primitive (fromEdgeMacro) or a line
+// (Cylinder::noEdge) has no cap.
+enum class ClipCapPrimMode : uint8_t { Off = 0, Own = 1, Solid = 2 };
+
 struct ClipCapStyle {
   ClipCapMode mode = ClipCapMode::Off;
   Vec4 color{1.0f, 1.0f, 1.0f, 1.0f};  // Solid: rgb (alpha is ignored)
   Material material;                   // finish of the cap face
   ClipCapGrid grid;                    // Grid: the colors
+  // Caps of the group's spheres and cylinders
+  ClipCapPrimMode prims = ClipCapPrimMode::Off;
+  Vec4 primColor{1.0f, 1.0f, 1.0f, 1.0f};  // prims == Solid: rgb
+  // The cap of the group's solid lies behind every sphere and cylinder cap
+  // (CueMol's ring plates, whose edges the atoms and bonds cover); false puts
+  // it in front of them (a surface, whose cut hides the atoms inside).
+  bool meshBehind = false;
 };
 
 // --------------------------------------------------------------------------
@@ -557,13 +576,23 @@ struct Scene {
   // near plane removed is ignored, so they are not traced. The cap casts no
   // shadow and is not seen by secondary rays. A cap pixel is marked as a
   // clip cut (no stroke edge line along the cut).
+  // The spheres and cylinders of a group with ClipCapStyle::prims cap their
+  // own sections. Where caps overlap, the pixel shows, in this order: the cap
+  // of a solid (meshBehind false), then the sphere with the least power
+  // distance |P - c|^2 - r^2 at the cap point P, then the cylinder with the
+  // least (distance from the axis)^2 - r^2, then the cap of a solid with
+  // meshBehind -- the same order as CueMol's screen, so a cut of overlapping
+  // atoms splits along their radical planes.
   Mesh clipCapMesh;
   std::vector<ClipCapStyle> groupClipCap;
   bool clipCapEnabled() const {
     if (!(clipNear > -std::numeric_limits<float>::infinity())) return false;
-    if (clipCapMesh.triangleCount() == 0) return false;
-    for (const ClipCapStyle& s : groupClipCap)
-      if (s.mode != ClipCapMode::Off) return true;
+    const bool mesh = clipCapMesh.triangleCount() > 0;
+    const bool prims = !spheres.empty() || !cylinders.empty();
+    for (const ClipCapStyle& s : groupClipCap) {
+      if (mesh && s.mode != ClipCapMode::Off) return true;
+      if (prims && s.prims != ClipCapPrimMode::Off) return true;
+    }
     return false;
   }
 

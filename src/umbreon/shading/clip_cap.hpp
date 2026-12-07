@@ -23,13 +23,20 @@
 namespace umbreon {
 namespace detail {
 
-// The group whose capped solid contains the point where the ray (org, rd)
-// crosses the near plane (ray parameter tNear), or -1 for none. When the
-// solids of several groups contain it, the highest group id wins.
-inline int clipCapGroup(const ShadeContext& sc, const Vec3& org,
-                        const Vec3& rd, float tNear) {
+// The groups whose capped solid contains the point where the ray (org, rd)
+// crosses the near plane (ray parameter tNear): `front` among the groups
+// whose cap lies in front of the sphere and cylinder caps, `back` among those
+// with ClipCapStyle::meshBehind; -1 for none. When the solids of several
+// groups contain it, the highest group id wins.
+struct ClipCapGroups {
+  int front = -1;
+  int back = -1;
+};
+inline ClipCapGroups clipCapGroups(const ShadeContext& sc, const Vec3& org,
+                                   const Vec3& rd, float tNear) {
+  ClipCapGroups out;
   if (sc.clipCap == nullptr || sc.built.capScene == nullptr || !(tNear > 0.0f))
-    return -1;
+    return out;
   // A ray crosses the solids of a few groups at most: a small linear table.
   constexpr int kMaxGroups = 16;
   uint16_t gid[kMaxGroups];
@@ -78,10 +85,85 @@ inline int clipCapGroup(const ShadeContext& sc, const Vec3& org,
     constexpr float kUlpEps = 0x1.0fp-21f;
     rh.ray.tnear = t + epsScale * kUlpEps;
   }
-  int best = -1;
-  for (int i = 0; i < n; ++i)
-    if (odd[i] && int(gid[i]) > best) best = gid[i];
-  return best;
+  for (int i = 0; i < n; ++i) {
+    if (!odd[i]) continue;
+    const bool behind = (*sc.clipCap)[gid[i]].meshBehind;
+    int& best = behind ? out.back : out.front;
+    if (int(gid[i]) > best) best = gid[i];
+  }
+  return out;
+}
+
+// The slab cap a primary ray sees, if any: the cap of a group's solid
+// (prim < 0) or of one sphere / cylinder (prim = index into
+// BuiltScene::capPrims.prims).
+struct ClipCapHit {
+  int group = -1;
+  int prim = -1;
+  bool found() const { return group >= 0; }
+};
+
+// The sphere or cylinder cap at P (on the near plane), or -1: the sphere with
+// the least power distance |P - c|^2 - r^2 among those containing P, else
+// the cylinder with the least (distance from the axis)^2 - r^2 among those
+// containing P between its flat ends.
+inline int clipCapPrimAt(const BuiltScene::CapPrimIndex& ix, const Vec3& P) {
+  if (ix.prims.empty()) return -1;
+  const float u = dot(P - ix.origin, ix.right);
+  const float v = dot(P - ix.origin, ix.up);
+  const int i = int(std::floor((u - ix.u0) / ix.cell));
+  const int j = int(std::floor((v - ix.v0) / ix.cell));
+  if (i < 0 || j < 0 || i >= ix.nu || j >= ix.nv) return -1;
+  const std::size_t c = std::size_t(j) * std::size_t(ix.nu) + std::size_t(i);
+  int bestSph = -1, bestCyl = -1;
+  float pSph = 0.0f, pCyl = 0.0f;
+  for (uint32_t k = ix.cellStart[c]; k < ix.cellStart[c + 1]; ++k) {
+    const uint32_t id = ix.cellItems[k];
+    const BuiltScene::CapPrim& cp = ix.prims[id];
+    const float r2 = cp.radius * cp.radius;
+    if (!cp.isCyl) {
+      const Vec3 d = P - cp.a;
+      const float p = dot(d, d) - r2;
+      if (p < 0.0f && (bestSph < 0 || p < pSph)) {
+        bestSph = int(id);
+        pSph = p;
+      }
+      continue;
+    }
+    const Vec3 ax = cp.b - cp.a;
+    const float l2 = dot(ax, ax);
+    const float t = l2 > 0.0f ? dot(P - cp.a, ax) / l2 : 0.0f;
+    if (t < 0.0f || t > 1.0f) continue;
+    const Vec3 q = P - (cp.a + ax * t);
+    const float p = dot(q, q) - r2;
+    if (p < 0.0f && (bestCyl < 0 || p < pCyl)) {
+      bestCyl = int(id);
+      pCyl = p;
+    }
+  }
+  return bestSph >= 0 ? bestSph : bestCyl;
+}
+
+// The cap the ray (org, rd) sees where it crosses the near plane (tNear), in
+// the order of Scene::groupClipCap: a solid in front, a sphere, a cylinder,
+// a solid behind.
+inline ClipCapHit clipCapFind(const ShadeContext& sc, const Vec3& org,
+                              const Vec3& rd, float tNear) {
+  ClipCapHit h;
+  if (sc.clipCap == nullptr || !(tNear > 0.0f)) return h;
+  const ClipCapGroups g = clipCapGroups(sc, org, rd, tNear);
+  if (g.front >= 0) {
+    h.group = g.front;
+    return h;
+  }
+  const int p = clipCapPrimAt(sc.built.capPrims, org + rd * tNear);
+  if (p >= 0) {
+    h.group = sc.built.capPrims.prims[std::size_t(p)].group;
+    h.prim = p;
+    return h;
+  }
+  h.group = g.back;
+  return h;
 }
 
 // Color of the cap grid at P (bilinear; outside the grid, the nearest edge).
@@ -114,17 +196,23 @@ inline Vec3 clipCapGridColor(const ClipCapGrid& g, const Vec3& P) {
 // camera side of the plane, where the geometry the plane removed is ignored,
 // so they are not traced (no shadow, open AO). It is not GI-eligible: the GI
 // gather would trace the same rays.
-inline HitShade shadeClipCap(const ShadeContext& c, int group, const Vec3& P,
-                             const Vec3& rd, const Vec3& camDir, uint32_t px,
-                             uint32_t py) {
+// A sphere or cylinder cap is shaded the same way, in its own color and
+// material.
+inline HitShade shadeClipCap(const ShadeContext& c, const ClipCapHit& hit,
+                             const Vec3& P, const Vec3& rd, const Vec3& camDir,
+                             uint32_t px, uint32_t py) {
+  const int group = hit.group;
   const ClipCapStyle& st = (*c.clipCap)[static_cast<std::size_t>(group)];
+  const BuiltScene::CapPrim* cp =
+      hit.prim >= 0 ? &c.built.capPrims.prims[std::size_t(hit.prim)] : nullptr;
   HitShade hs;
-  const Vec3 C = st.mode == ClipCapMode::Grid
-                     ? clipCapGridColor(st.grid, P)
-                     : Vec3{st.color.x, st.color.y, st.color.z};
+  const Vec3 C = cp != nullptr                    ? cp->color
+                 : st.mode == ClipCapMode::Grid ? clipCapGridColor(st.grid, P)
+                                                : Vec3{st.color.x, st.color.y,
+                                                       st.color.z};
   const Vec3 N = camDir * -1.0f;
   const Vec3 V = normalize(rd * -1.0f);
-  const Material& mat = st.material;
+  const Material& mat = cp != nullptr ? cp->material : st.material;
   Vec3 ambLight = c.ambLight;
   // Under GI the ambient term of a surface is replaced by the gathered
   // indirect light. The cap's gather would see the open environment only

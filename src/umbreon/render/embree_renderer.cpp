@@ -1407,7 +1407,8 @@ FrameResult EmbreeRenderer::render(const Scene& scene, const RenderOptions& opt,
   // probeGBuffer; infinite defaults keep the walk byte-identical.
   sc.clipNearZ = scene.clipNear;
   sc.clipFarZ = scene.clipFar;
-  if (built.capScene != nullptr) sc.clipCap = &scene.groupClipCap;
+  if (built.capScene != nullptr || !built.capPrims.prims.empty())
+    sc.clipCap = &scene.groupClipCap;
 
   // Per-pixel GI cache seed side-channels (component id / Embree geomID of the
   // first hit). Kept local to render() (not in FrameResult): the cache build

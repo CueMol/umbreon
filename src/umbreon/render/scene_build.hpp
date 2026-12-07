@@ -145,6 +145,27 @@ struct BuiltScene {
   // never shaded. Null when no cap is drawn. Owned like `scene`.
   RTCScene capScene = nullptr;
   std::vector<uint16_t> capTriGroup;  // capScene primID -> group
+
+  // Slab cap of the spheres and cylinders (ClipCapStyle::prims): the capped
+  // ones that reach the near plane, binned on the plane in a uniform 2D grid
+  // (coordinates along `right` / `up` from `origin`). Empty when none.
+  struct CapPrim {
+    Vec3 a, b;        // sphere: a = center; cylinder: the axis a -> b
+    float radius = 0.0f;
+    bool isCyl = false;
+    uint16_t group = 0;
+    Vec3 color;       // the cap color (own or the group's primColor)
+    Material material;
+  };
+  struct CapPrimIndex {
+    Vec3 origin, right, up;
+    float u0 = 0.0f, v0 = 0.0f, cell = 1.0f;
+    int nu = 0, nv = 0;
+    std::vector<uint32_t> cellStart;  // nu * nv + 1 offsets into cellItems
+    std::vector<uint32_t> cellItems;  // indices into prims
+    std::vector<CapPrim> prims;
+  };
+  CapPrimIndex capPrims;
 };
 
 // Build and commit every Embree geometry for `scene` on `device`, returning the
@@ -158,7 +179,8 @@ BuiltScene buildEmbreeScene(RTCDevice device, const Scene& scene,
                             bool forceAxisTables = false);
 
 // Build BuiltScene::capScene / capTriGroup from Scene::clipCapMesh (the
-// triangles of the groups whose cap is not Off). No-op unless
+// triangles of the groups whose cap is not Off), and BuiltScene::capPrims
+// from the spheres and cylinders of the groups that cap them. No-op unless
 // Scene::clipCapEnabled(). Throws std::runtime_error on an Embree error,
 // leaving capScene null.
 void buildClipCapScene(RTCDevice device, const Scene& scene, BuiltScene& out);
