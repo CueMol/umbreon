@@ -276,13 +276,17 @@ struct Mesh {
     return index.empty() ? static_cast<uint32_t>(corner) : index[corner];
   }
 
+  // triIdx may be an Embree primID of the built scene: with
+  // Scene::instanceOffsets the triangles are baked once per offset, copy c of
+  // triangle t getting primID c * triangleCount() + t. The per-triangle
+  // tables hold one entry per source triangle, so the index wraps.
   const Material& materialForTri(std::size_t triIdx) const {
     if (triMaterialId.empty()) return material;
-    return materials[triMaterialId[triIdx]];
+    return materials[triMaterialId[triIdx % triMaterialId.size()]];
   }
 
   uint16_t groupForTri(std::size_t triIdx) const {
-    return triGroupId.empty() ? 0 : triGroupId[triIdx];
+    return triGroupId.empty() ? 0 : triGroupId[triIdx % triGroupId.size()];
   }
 
   uint8_t edgeModeForTri(std::size_t triIdx) const {
