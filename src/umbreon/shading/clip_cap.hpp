@@ -19,6 +19,7 @@
 
 #include <embree4/rtcore.h>
 
+#include "render/clip_context.hpp"
 #include "shading/hit_shader.hpp"
 #include "scene.hpp"
 
@@ -94,8 +95,14 @@ inline ClipCapGroups clipCapGroups(const ShadeContext& sc, const Vec3& org,
   }
   // (the sign of a winding sum depends on the facing convention; only "not 0"
   // matters)
+  // A group whose own clip plane cuts the near plane point has no slab cap
+  // there. Checked per group, before the highest id is picked, so the cap of
+  // another group under it stays.
+  const ClipContext* clip = sc.built.clip;
+  const Vec3 Pn = org + rd * tNear;
   for (int i = 0; i < n; ++i) {
     if (cnt[i] == 0) continue;
+    if (clip != nullptr && clip->cuts(gid[i], Pn)) continue;
     const bool behind = (*sc.clipCap)[gid[i]].meshBehind;
     int& best = behind ? out.back : out.front;
     if (int(gid[i]) > best) best = gid[i];
@@ -112,46 +119,8 @@ struct ClipCapHit {
   bool found() const { return group >= 0; }
 };
 
-// The sphere or cylinder cap at P (on the near plane), or -1: the sphere with
-// the least power distance |P - c|^2 - r^2 among those containing P, else
-// the cylinder with the least (distance from the axis)^2 - r^2 among those
-// containing P between its flat ends.
-inline int clipCapPrimAt(const BuiltScene::CapPrimIndex& ix, const Vec3& P) {
-  if (ix.prims.empty()) return -1;
-  const float u = dot(P - ix.origin, ix.right);
-  const float v = dot(P - ix.origin, ix.up);
-  const int i = int(std::floor((u - ix.u0) / ix.cell));
-  const int j = int(std::floor((v - ix.v0) / ix.cell));
-  if (i < 0 || j < 0 || i >= ix.nu || j >= ix.nv) return -1;
-  const std::size_t c = std::size_t(j) * std::size_t(ix.nu) + std::size_t(i);
-  int bestSph = -1, bestCyl = -1;
-  float pSph = 0.0f, pCyl = 0.0f;
-  for (uint32_t k = ix.cellStart[c]; k < ix.cellStart[c + 1]; ++k) {
-    const uint32_t id = ix.cellItems[k];
-    const BuiltScene::CapPrim& cp = ix.prims[id];
-    const float r2 = cp.radius * cp.radius;
-    if (!cp.isCyl) {
-      const Vec3 d = P - cp.a;
-      const float p = dot(d, d) - r2;
-      if (p < 0.0f && (bestSph < 0 || p < pSph)) {
-        bestSph = int(id);
-        pSph = p;
-      }
-      continue;
-    }
-    const Vec3 ax = cp.b - cp.a;
-    const float l2 = dot(ax, ax);
-    const float t = l2 > 0.0f ? dot(P - cp.a, ax) / l2 : 0.0f;
-    if (t < 0.0f || t > 1.0f) continue;
-    const Vec3 q = P - (cp.a + ax * t);
-    const float p = dot(q, q) - r2;
-    if (p < 0.0f && (bestCyl < 0 || p < pCyl)) {
-      bestCyl = int(id);
-      pCyl = p;
-    }
-  }
-  return bestSph >= 0 ? bestSph : bestCyl;
-}
+// (clipCapPrimAt, the sphere or cylinder cap at a plane point, is in
+// render/scene_build.hpp: the caps of group clip planes use it too.)
 
 // The cap the ray (org, rd) sees where it crosses the near plane (tNear), in
 // the order of Scene::groupClipCap: a solid in front, a sphere, a cylinder,
@@ -165,7 +134,11 @@ inline ClipCapHit clipCapFind(const ShadeContext& sc, const Vec3& org,
     h.group = g.front;
     return h;
   }
-  const int p = clipCapPrimAt(sc.built.capPrims, org + rd * tNear);
+  const ClipContext* clip = sc.built.clip;
+  const Vec3 Pn = org + rd * tNear;
+  const int p = clipCapPrimAt(sc.built.capPrims, Pn, [&](uint16_t grp) {
+    return clip != nullptr && clip->cuts(grp, Pn);
+  });
   if (p >= 0) {
     h.group = sc.built.capPrims.prims[std::size_t(p)].group;
     h.prim = p;

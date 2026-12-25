@@ -21,6 +21,7 @@
 #include "ao/ao_shade.hpp"
 #include "render/render_types.hpp"
 #include "render/scene_build.hpp"
+#include "render/clip_context.hpp"
 #include "shading/secondary_rays.hpp"
 #include "shading/shading.hpp"
 #include "scene.hpp"
@@ -460,9 +461,14 @@ inline HitShade shadeHit(const ShadeContext& c, const RTCRayHit& rh,
     // Adaptive-AA mask needs the analytic normal for its normal-delta predicate
     // (otherwise only filled under strokeEdges / pt1 below). Never feeds color.
     if (c.opt.aaMode == 1) hs.normal = N;
-    const Vec3 C = {fc.x, fc.y, fc.z};
     const Vec3 P{org.x + rd.x * rh.ray.tfar, org.y + rd.y * rh.ray.tfar,
                  org.z + rd.z * rh.ray.tfar};
+    // The cap of a group clip plane is a Sphere-table entry (see
+    // BuiltScene::planeCapEntry0); a grid-painted one takes its color at P.
+    const Vec3 C = (isSphere && rh.hit.primID >= c.built.planeCapEntry0)
+                       ? planeCapColor(c.built, rh.hit.primID, P,
+                                       Vec3{fc.x, fc.y, fc.z})
+                       : Vec3{fc.x, fc.y, fc.z};
     const Vec3 Ng{rh.hit.Ng_x, rh.hit.Ng_y, rh.hit.Ng_z};
     const float secEps = selfIntersectEps(P, rd, rh.ray.tfar);
     // Distinguish a REAL CSG primitive (CueMol VdW atom ball / chemical bond)

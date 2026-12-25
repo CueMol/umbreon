@@ -279,7 +279,7 @@ RenderTask renderAsync(Scene scene, RenderOptions opt);  // 即 return（scene/o
 | `groupBlend` | `vector<GroupBlend>` | section の group alpha。**同じ alpha の entry は 1 つの veil** としてまとめられ（許容 1e-4、最初に現れた entry が veil の alpha とパス順を決める）、`render()` が veil 毎の不透明パスを追加レンダリングして、最終（表示エンコード後の）フレームを blendpng と等価にブレンドする: `out = (1-Σaᵢ)·render(全 blend グループ除外) + Σaᵢ·render(veil i のみ表示)`（i は **veil** を走る）。パス数 = **異なる alpha の数** + 1。異なる alpha の総和が 1 を超えると背景係数は負になり（意図された値）、veil が**重なった**画素ではその負係数が背後を反転させる（暗いインクが周囲より明るくなる）。`render()` はこの場合に警告を 1 行出す |
 | `clipCapMesh` | `Mesh` | slab の蓋（clip cap）を数える閉じた立体。描画はされず、一次光線の交点を数えるだけ。`triGroupId` で `groupClipCap` の group を指す。下記 |
 | `groupClipCap` | `vector<ClipCapStyle>` | group ごとの蓋の塗り方（`mode` = `Off` / `Solid` / `Grid`、`color`、`material`、`grid`）と、球・棒の蓋（`prims` = `Off` / `Own` / `Solid`、`primColor`）、立体の蓋を球・棒の蓋の奥に置くか（`meshBehind`）、数え方（`winding`）。空 or 全て `Off` なら蓋無し（`clipCapEnabled()`） |
-| `groupClipPlanes` | `vector<GroupClipPlane>` | group ごとの clip plane（`group`、`normal` = 残す側を向く法線、`point` = 面上の点。形と同じ座標）。1 group に 1 枚。空なら何もしない。下記 |
+| `groupClipPlanes` | `vector<GroupClipPlane>` | group ごとの clip plane（`group`、`normal` = 残す側を向く法線、`point` = 面上の点。形と同じ座標）と、その断面の蓋（`cap` = `ClipCapStyle`）。1 group に 1 枚。空なら何もしない。下記 |
 
 **group ごとの clip plane（`groupClipPlanes`）**: その group の形のうち、`dot(normal, x - point) < 0` の側にある部分を
 **無いもの**として扱う。CueMol の「renderer ごとの clipping plane」に当たる。
@@ -295,6 +295,27 @@ RenderTask renderAsync(Scene scene, RenderOptions opt);  // 即 return（scene/o
   交点ごとに callback を呼ぶ分だけ遅くなる。
 - 対応していないもの: 発光する形（emissive）を切った場合、切った部分も光源として sample される。object-space の
   輪郭線は切る前の形から作る（線そのものは面で切れる）。
+
+**clip plane の蓋（`GroupClipPlane::cap`）**: 切り口を、面の上の平らな面で塞ぐ。既定は `Off`（切り口は開いたまま）。
+
+- 塗り方は slab の蓋と同じ `ClipCapStyle`: 立体の蓋（`mode` = `Solid` / `Grid`、`color`、`material`、`grid`、数え方の
+  `winding`）と、球・棒の蓋（`prims` = `Own` / `Solid`、`primColor`）、重なりの順の `meshBehind`。`grid` はこの面の上に置く。
+  slab の蓋の `groupClipCap[group]` とは別の設定で、同じ group が両方を持てる。
+- 立体は slab の蓋と同じ `clipCapMesh` を使う（group ごとの閉じた立体。**同じ立体を 2 回入れない**: 偶奇が潰れる）。
+  面の点が立体の内側かは、slab の蓋と同じ数え方（面の点から奥の交点の偶奇、または巻き数）で決める。
+- **slab の蓋との違い: この蓋は普通の形**。scene の中の面として、照明・影・AO・GI を受け、二次光線からも見える。
+  蓋の手前に残った物の影が蓋に落ち、切り取った部分は影を落とさない。法線は `-normal`（切る側を向く）。
+  slab の蓋のような「影無し・遮蔽無し」の特別扱いは無い。
+- 重なりの順は slab の蓋と同じ: 立体の蓋、power distance が最小の球、最小の棒、`meshBehind` の立体の蓋。
+- slab の蓋との組み合わせ: group の面が near 面の点を切っている所には、その group の slab の蓋を出さない
+  （ほかの group の slab の蓋は残る）。
+- 輪郭線: 蓋の pixel に `clipCut` は立たない（slab の蓋と違い、切り口の縁は普通の折れ・境界として線になり得る）。
+  G-buffer の上では、蓋は球の種類（`objectId` の下位 2 bit = 1）の面として出る。
+- veil（`groupBlend`）のパスで隠す group は、蓋も出さない。
+- `instanceOffsets` の複製には蓋は付かない（面は全部の複製を切る）。
+- 仕組み: 蓋を持つ面を 1 つの user geometry として scene に入れ、当たりを「球の表の末尾に足した entry」への当たり
+  として報告する。shade や G-buffer の分岐は、蓋を平らな球・棒と同じ経路で扱う（`Grid` の正確な色だけ別に引く。
+  二次光線が見る `Grid` の蓋の色は格子の平均）。
 
 **slab の蓋（`clipCapMesh` / `groupClipCap`）**: view の near clip（`Scene::clipNear`）が閉じた立体を切ったとき、
 切り口を near 面の上の平らな面で塞ぐ。

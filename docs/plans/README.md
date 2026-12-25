@@ -68,4 +68,4 @@
 - [clip-group-plane.md](clip-group-plane.md) — transparency group (CueMol の renderer) ごとの、向きの自由な
   clip plane と断面の蓋。面の切る側の形を geometry の filter で全部の光線から消し、蓋は面の上の板を user geometry
   として scene に入れて普通の面として shade する (手前の物の影・AO・GI が落ちる)。slab (`clipNear` / `clipFar`) と
-  slab の蓋は変えない。試作で確かめる点、段階、cuemol2 側の受け渡し。**提案・未着手**。
+  slab の蓋は変えない。試作で確かめる点、段階、cuemol2 側の受け渡し。**umbreon 側は実装済み**（branch `feat/clip-group-plane`）、cuemol2 側が未着手。

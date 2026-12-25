@@ -1,6 +1,22 @@
 # group ごとの clip plane と、その断面の蓋
 
-Status: **提案・未着手**。transparency group (CueMol の section = renderer) ごとに、向きの自由な clip plane を 1 枚
+Status: **umbreon 側は実装済み（段階 0〜4）、cuemol2 側（段階 5）が未着手**。実装した仕様は
+`docs/api/libumbreon.md` の「group ごとの clip plane」「clip plane の蓋」と `scene.hpp` の注釈。以下の §2 は設計時の
+記録で、**実装で変えた点**は次のとおり:
+
+- **蓋に新しい `GeomKind` は足さなかった** (§2.3 の `GeomKind::PlaneCap` と「`GeomKind` で分ける所」の表)。蓋の
+  user geometry の当たりを、球の表 (`sphereColor` / `sphereMat` / `sphereGroup` ...) の末尾に足した entry への
+  当たりとして報告する (record の kind は `Sphere`、primID は callback が entry の番号を入れる)。shade・GI の
+  gather・G-buffer・`surfaceGroupOf` などの分岐は、蓋を平らな球として既存の経路で扱うので、分岐の足し忘れで
+  範囲外を読む余地が無い。irradiance cache のときの ambient の gate も、球と同じ既存の条件がそのまま効く。
+  別に引くのは `Grid` の蓋の正確な色だけ (`planeCapColor`、`shadeHit` の 1 か所)。二次光線が見る `Grid` の蓋の色は
+  格子の平均。
+- 蓋の数える用の scene は、slab の `capScene` とは別に `ClipContext` が持つ (`capSolidScene`。面の蓋が on の group の
+  三角形だけ)。`clipCapMesh` は共有する。
+- 球・棒は、切った後の内側の面を見せない (試作で、Embree が奥の交点を返すと分かったため、filter で裏面も断る)。
+- 面の蓋に `clipCut` は立てない (§2.5 のとおり)。
+
+transparency group (CueMol の section = renderer) ごとに、向きの自由な clip plane を 1 枚
 持てるようにする。面の切る側にあるその group の形は、**どの光線に対しても無いもの**として扱い、切り口は面の上の
 蓋で塞ぐ。CueMol の「renderer ごとの clipping plane」(画面は実装済み) を ray trace の絵にも出すためのもの。
 

@@ -169,12 +169,16 @@ BuiltScene buildEmbreeScene(RTCDevice device, const Scene& scene,
     if (buildEdgeTables)
       out.meshMatCount = static_cast<uint32_t>(scene.mesh.materials.size());
 
+    out.clip = clip;
     // Each builder attaches its geometry and appends its geomID record (and,
     // for the flat outline primitives, the primID side tables the shader
     // reads back).
     buildTriangleMesh(device, rscene, scene.mesh, bakeOffsets, out, clip);
     buildSpheres(device, rscene, scene, bakeOffsets, out, buildEdgeTables,
                  clip);
+    // Caps of the group clip planes: entries after the real spheres.
+    if (clip != nullptr)
+      buildPlaneCaps(device, rscene, scene, out, *clip, buildEdgeTables);
     buildCylinderGeometry(device, rscene, scene, bakeOffsets, out,
                           buildEdgeTables, forceAxisTables, clip);
     buildEdgeArcGeometry(device, rscene, scene, bakeOffsets, out, clip);
@@ -193,28 +197,18 @@ BuiltScene buildEmbreeScene(RTCDevice device, const Scene& scene,
   return out;
 }
 
-namespace {
-
-// BuiltScene::capPrims: the capped spheres and cylinders whose section by the
-// near plane is not empty, with the 2D bounds of the section on the plane.
-void buildClipCapPrims(const Scene& scene, BuiltScene& out) {
-  auto style = [&](uint16_t g) -> const ClipCapStyle* {
-    if (g >= scene.groupClipCap.size()) return nullptr;
-    const ClipCapStyle& st = scene.groupClipCap[g];
-    return st.prims == ClipCapPrimMode::Off ? nullptr : &st;
-  };
+void buildCapPrimIndex(
+    const Scene& scene, const Vec3& origin, const Vec3& dir, const Vec3& right,
+    const Vec3& up, const std::function<const ClipCapStyle*(uint16_t)>& style,
+    BuiltScene::CapPrimIndex& ix) {
   auto capColor = [](const ClipCapStyle& st, const Vec4& own) {
     const Vec4& c = st.prims == ClipCapPrimMode::Solid ? st.primColor : own;
     return Vec3{c.x, c.y, c.z};
   };
 
-  BuiltScene::CapPrimIndex& ix = out.capPrims;
-  const Camera& cam = scene.camera;
-  const Vec3 dir = normalize(cam.direction);
-  ix.right = normalize(cross(dir, cam.up));
-  ix.up = normalize(cross(ix.right, dir));
-  // The near plane: view-z (along dir from the camera position) = clipNear
-  ix.origin = cam.position + dir * scene.clipNear;
+  ix.right = right;
+  ix.up = up;
+  ix.origin = origin;
   auto planeZ = [&](const Vec3& p) { return dot(p - ix.origin, dir); };
   auto planeUV = [&](const Vec3& p, float& u, float& v) {
     u = dot(p - ix.origin, ix.right);
@@ -320,16 +314,9 @@ void buildClipCapPrims(const Scene& scene, BuiltScene& out) {
   }
 }
 
-}  // namespace
-
-void buildClipCapScene(RTCDevice device, const Scene& scene, BuiltScene& out) {
-  if (!scene.clipCapEnabled()) return;
-  buildClipCapPrims(scene, out);
-  const Mesh& m = scene.clipCapMesh;
-  auto capped = [&](uint16_t g) {
-    return g < scene.groupClipCap.size() &&
-           scene.groupClipCap[g].mode != ClipCapMode::Off;
-  };
+RTCScene buildCountScene(RTCDevice device, const Mesh& m,
+                         const std::function<bool(uint16_t)>& capped,
+                         std::vector<uint16_t>& grpOut) {
   const std::size_t ntri = m.triangleCount();
   std::vector<unsigned int> tris;
   std::vector<uint16_t> grp;
@@ -342,7 +329,7 @@ void buildClipCapScene(RTCDevice device, const Scene& scene, BuiltScene& out) {
       tris.push_back(m.cornerVertex(t * 3 + static_cast<std::size_t>(k)));
     grp.push_back(g);
   }
-  if (grp.empty()) return;
+  if (grp.empty()) return nullptr;
 
   RTCScene cs = rtcNewScene(device);
   try {
@@ -371,8 +358,32 @@ void buildClipCapScene(RTCDevice device, const Scene& scene, BuiltScene& out) {
     rtcReleaseScene(cs);
     throw;
   }
-  out.capScene = cs;
-  out.capTriGroup = std::move(grp);
+  grpOut = std::move(grp);
+  return cs;
+}
+
+void buildClipCapScene(RTCDevice device, const Scene& scene, BuiltScene& out) {
+  if (!scene.clipCapEnabled()) return;
+  // The near plane: view-z (along dir from the camera position) = clipNear
+  const Camera& cam = scene.camera;
+  const Vec3 dir = normalize(cam.direction);
+  const Vec3 right = normalize(cross(dir, cam.up));
+  const Vec3 up = normalize(cross(right, dir));
+  buildCapPrimIndex(
+      scene, cam.position + dir * scene.clipNear, dir, right, up,
+      [&](uint16_t g) -> const ClipCapStyle* {
+        if (g >= scene.groupClipCap.size()) return nullptr;
+        const ClipCapStyle& st = scene.groupClipCap[g];
+        return st.prims == ClipCapPrimMode::Off ? nullptr : &st;
+      },
+      out.capPrims);
+  out.capScene = buildCountScene(
+      device, scene.clipCapMesh,
+      [&](uint16_t g) {
+        return g < scene.groupClipCap.size() &&
+               scene.groupClipCap[g].mode != ClipCapMode::Off;
+      },
+      out.capTriGroup);
 }
 
 }  // namespace detail

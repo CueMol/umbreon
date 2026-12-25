@@ -498,6 +498,16 @@ struct GroupClipPlane {
   uint16_t group = 0;
   Vec3 normal{0.0f, 0.0f, 1.0f};  // into the kept side (any length > 0)
   Vec3 point;                     // a point on the plane
+  // Cap of the cut: the section of the group's closed solid
+  // (Scene::clipCapMesh, shared with the slab cap) and of its spheres and
+  // cylinders by the plane, as a flat face on the plane. Off by default (the
+  // cut stays open). mode / color / material / grid / winding / prims /
+  // primColor / meshBehind read as for the slab cap, with cap.grid laid out
+  // on this plane. Unlike the slab cap, this cap is ordinary geometry: it is
+  // lit, shadowed and seen by secondary rays like any surface, so what stays
+  // in front of it shades it. This style is separate from
+  // Scene::groupClipCap[group], the slab cap of the same group.
+  ClipCapStyle cap;
 };
 
 // --------------------------------------------------------------------------

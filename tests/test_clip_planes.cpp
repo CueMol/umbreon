@@ -8,6 +8,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <stdexcept>
+#include <string>
 
 #include "render_test_util.hpp"
 #include "test_util.hpp"
@@ -332,6 +333,187 @@ int main() {
             f.color[kCenterRgba + 1] < 1e-4f);
     s.check("group plane: the removed sphere casts no shadow",
             approx(f.color[kCenterRgba], 0.6f, 1e-3f));
+  }
+
+  // --- caps of group clip planes (GroupClipPlane::cap). The cube
+  // [-1,1]^3 of group 0 is cut at z = 0, keeping z <= 0: the cap is the
+  // square at z = 0 facing the camera (view-z 10).
+  auto planeCapScene = [&](umbreon::ClipCapMode mode) {
+    umbreon::Scene sc;
+    sc.camera = makeOrthoCam();
+    sc.lights.push_back(makeKeyLight());
+    sc.background = bg;
+    sc.mesh = cube();
+    sc.clipCapMesh = cube();
+    umbreon::GroupClipPlane gp;
+    gp.normal = umbreon::Vec3{0.0f, 0.0f, -1.0f};
+    gp.cap.mode = mode;
+    gp.cap.color = umbreon::Vec4{0.0f, 1.0f, 0.0f, 1.0f};
+    gp.cap.material = mat;
+    sc.groupClipPlanes.push_back(gp);
+    return sc;
+  };
+
+  // Solid: lit like any head-on face, at the plane, with the outward normal
+  // (-normal). Outside the solid the plane paints nothing. With the edge
+  // pass on (it traces the scene after render() returns) nothing breaks, and
+  // the cap is not flagged as a slab cut.
+  {
+    umbreon::RenderOptions oe = o;
+    oe.strokeEdges.enable = true;
+    umbreon::FrameResult f =
+        umbreon::render(planeCapScene(umbreon::ClipCapMode::Solid), oe);
+    s.check("plane cap solid: center is the lit cap color",
+            approx(f.color[kCenterRgba + 1], capLit, 1e-3f) &&
+                f.color[kCenterRgba] < 1e-4f);
+    s.check("plane cap solid: at the plane",
+            approx(f.viewZ[kCenterPix], 10.0f, 1e-3f));
+    s.check("plane cap solid: the normal is -normal of the plane",
+            approx(f.normal[kCenterPix * 3 + 2], 1.0f, 1e-4f));
+    // (without the edge pass: the cap is a real face, so the silhouette of
+    // the cut solid gets its stroke line, which reaches the corner pixel)
+    const umbreon::FrameResult fn =
+        umbreon::render(planeCapScene(umbreon::ClipCapMode::Solid), o);
+    s.check("plane cap solid: outside the solid stays background",
+            approx(fn.color[2], bg.z, 1e-4f) && fn.color[1] < 1e-4f);
+    s.check_eq("plane cap solid: not a slab clip cut",
+               f.clipCut.empty() ? 0 : static_cast<int>(f.clipCut[kCenterPix]),
+               0);
+  }
+
+  // Off (the default): the cut is open and shows the inside of the mesh.
+  {
+    umbreon::Scene sc = planeCapScene(umbreon::ClipCapMode::Off);
+    umbreon::RenderOptions oe = o;
+    oe.strokeEdges.enable = true;  // for the view-z buffer
+    umbreon::FrameResult f = umbreon::render(sc, oe);
+    s.check("plane cap off: the far wall of the cube shows",
+            approx(f.viewZ[kCenterPix], 11.0f, 1e-3f));
+  }
+
+  // Grid: interpolated on the plane, as the slab cap grid.
+  {
+    umbreon::Scene sc = planeCapScene(umbreon::ClipCapMode::Grid);
+    umbreon::ClipCapGrid& g = sc.groupClipPlanes[0].cap.grid;
+    g.origin = umbreon::Vec3{-1, -1, 0};
+    g.du = umbreon::Vec3{2, 0, 0};
+    g.dv = umbreon::Vec3{0, 2, 0};
+    g.nu = 2;
+    g.nv = 2;
+    g.colors = {red, {0, 0, 1, 1}, red, {0, 0, 1, 1}};
+    umbreon::FrameResult f = umbreon::render(sc, o);
+    s.check("plane cap grid: center is the interpolated color",
+            approx(f.color[kCenterRgba], 0.5f * capLit, 1e-3f) &&
+                approx(f.color[kCenterRgba + 2], 0.5f * capLit, 1e-3f));
+  }
+
+  // The cap is ordinary geometry for the lights. Light from the side (45
+  // degrees): the removed half of the cube lies between the cap center and
+  // the light and must not shadow it (0.2 + 0.8 * 0.5 * cos 45), while a
+  // sphere of another group on that line does (ambient only, 0.2).
+  {
+    umbreon::Scene sc = planeCapScene(umbreon::ClipCapMode::Solid);
+    sc.lights[0].direction = umbreon::Vec3{-1.0f, 0.0f, -1.0f};
+    umbreon::RenderOptions os = o;
+    os.shadows = true;
+    umbreon::FrameResult f = umbreon::render(sc, os);
+    const float side = 0.2f + 0.8f * 0.5f * 0.70710678f;
+    s.check("plane cap: the removed part does not shadow the cap",
+            approx(f.color[kCenterRgba + 1], side, 2e-3f));
+
+    umbreon::Sphere sp;
+    sp.center = {1.5f, 0.0f, 1.5f};
+    sp.radius = 0.5f;
+    sp.color = red;
+    sp.material = mat;
+    sp.group = 1;
+    sc.spheres.push_back(sp);
+    f = umbreon::render(sc, os);
+    s.check("plane cap: what stays in front shadows the cap",
+            approx(f.color[kCenterRgba + 1], 0.2f, 2e-3f));
+  }
+
+  // GI integrators reach the cap through their own hit dispatch: pt1 and the
+  // irradiance cache both render it, lit (not black).
+  {
+    for (int integ = 0; integ <= 1; ++integ) {
+      umbreon::RenderOptions og = o;
+      og.gi = true;
+      og.giIntegrator = integ;
+      umbreon::FrameResult f =
+          umbreon::render(planeCapScene(umbreon::ClipCapMode::Solid), og);
+      s.check(std::string("plane cap under GI integrator ") +
+                  std::to_string(integ) + ": lit, not black",
+              f.color[kCenterRgba + 1] > 0.2f && f.color[kCenterRgba] < 0.1f);
+    }
+  }
+
+  // Sphere caps on the plane split along the radical plane, like the slab
+  // sphere caps (the same two spheres, cut at z = 0).
+  {
+    umbreon::Scene sc;
+    sc.camera = makeOrthoCam();
+    sc.lights.push_back(makeKeyLight());
+    sc.background = bg;
+    umbreon::Sphere a;
+    a.center = {-0.6f, 0.0f, 0.0f};
+    a.radius = 1.0f;
+    a.color = red;
+    a.material = mat;
+    umbreon::Sphere b = a;
+    b.center = {0.5f, 0.0f, 0.0f};
+    b.radius = 0.6f;
+    b.color = umbreon::Vec4{0.0f, 1.0f, 0.0f, 1.0f};
+    sc.spheres = {a, b};
+    umbreon::GroupClipPlane gp;
+    gp.normal = umbreon::Vec3{0.0f, 0.0f, -1.0f};
+    gp.cap.prims = umbreon::ClipCapPrimMode::Own;
+    sc.groupClipPlanes.push_back(gp);
+    umbreon::FrameResult f = umbreon::render(sc, o);
+    s.check("plane sphere caps: the least power distance wins",
+            approx(f.color[kCenterRgba], capLit, 1e-3f) &&
+                f.color[kCenterRgba + 1] < 1e-4f);
+    s.check("plane sphere caps: own color beyond the radical plane",
+            approx(f.color[kRight + 1], capLit, 1e-3f) &&
+                f.color[kRight] < 1e-4f);
+  }
+
+  // Slab cap and group plane together: the slab cap of a group is dropped
+  // where the group's own plane cuts the near plane point, and the slab cap
+  // of another group under it stays. Two cubes share the solid space (groups
+  // 0 and 1); the near plane cuts both at z = 0, and group 1 (the higher id,
+  // which would win) is cut away for x < 0.4.
+  {
+    umbreon::Scene sc = capScene(umbreon::ClipCapMode::Solid);
+    umbreon::Mesh two = cube();
+    const umbreon::Mesh b = cube();
+    const std::uint32_t base = std::uint32_t(two.positions.size());
+    // slightly smaller, so that no faces coincide (coincident faces count
+    // as one crossing)
+    for (const umbreon::Vec3& q : b.positions)
+      two.positions.push_back(q * 0.9f);
+    two.normals.insert(two.normals.end(), b.normals.begin(), b.normals.end());
+    two.colors.insert(two.colors.end(), b.colors.begin(), b.colors.end());
+    for (std::uint32_t i : b.index) two.index.push_back(base + i);
+    two.triGroupId.assign(12, 0);
+    two.triGroupId.insert(two.triGroupId.end(), 12, 1);
+    sc.mesh = two;
+    sc.clipCapMesh = two;
+    umbreon::ClipCapStyle st1 = sc.groupClipCap[0];
+    st1.color = umbreon::Vec4{1.0f, 0.0f, 0.0f, 1.0f};
+    sc.groupClipCap.push_back(st1);  // group 1: red slab cap
+    umbreon::GroupClipPlane gp;
+    gp.group = 1;
+    gp.normal = umbreon::Vec3{1.0f, 0.0f, 0.0f};
+    gp.point = umbreon::Vec3{0.4f, 0.0f, 0.0f};
+    sc.groupClipPlanes.push_back(gp);
+    umbreon::FrameResult f = umbreon::render(sc, o);
+    s.check("slab cap + plane: the cut group's cap is dropped, the other shows",
+            approx(f.color[kCenterRgba + 1], capLit, 1e-3f) &&
+                f.color[kCenterRgba] < 1e-4f);
+    s.check("slab cap + plane: the kept side keeps the higher group's cap",
+            approx(f.color[kRight], capLit, 1e-3f) &&
+                f.color[kRight + 1] < 1e-4f);
   }
 
   // Invalid planes are refused.
