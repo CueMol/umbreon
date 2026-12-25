@@ -16,6 +16,10 @@
 
 namespace umbreon {
 
+namespace detail {
+struct ClipContext;
+}
+
 // Renders a Scene with Intel Embree 4.
 //
 // LIFETIME: render() builds the Embree device + committed scene (BVH) and, by
@@ -79,6 +83,9 @@ class EmbreeRenderer {
   RTCDevice sharedDevice_ = nullptr;
   RTCScene scene_ = nullptr;  // committed BVH; owned, released in releaseEmbree()
   RTCScene capScene_ = nullptr;  // slab cap count scene; owned like scene_
+  // Data of the clip filters registered in scene_ (Scene::groupClipPlanes);
+  // null without clip planes. Owned; freed after scene_ in releaseEmbree().
+  detail::ClipContext* clip_ = nullptr;
   // Mesh geometry identity captured at render() time, so occluded() can map an
   // excluded mesh-triangle id to an Embree (geomID, primID) hit. meshGeomID_ is
   // RTC_INVALID_GEOMETRY_ID when the scene has no mesh; meshBaseTriCount_ is the

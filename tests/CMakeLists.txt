@@ -76,6 +76,12 @@ if(TARGET umbreon)
   target_link_libraries(test_clip_planes PRIVATE umbreon)
   add_test(NAME clip_planes COMMAND test_clip_planes)
 
+  # Embree behaviours the group clip planes rely on (filter rejection, a user
+  # geometry tracing another scene); raw Embree, no umbreon code.
+  add_executable(test_embree_clip_probe test_embree_clip_probe.cpp)
+  target_link_libraries(test_embree_clip_probe PRIVATE umbreon)
+  add_test(NAME embree_clip_probe COMMAND test_embree_clip_probe)
+
   add_executable(test_image_ops test_image_ops.cpp)
   target_link_libraries(test_image_ops PRIVATE umbreon)
   add_test(NAME image_ops COMMAND test_image_ops)

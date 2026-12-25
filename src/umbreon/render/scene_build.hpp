@@ -9,7 +9,9 @@
 
 #include "../log.hpp"
 #include <cstdint>
+#include <cmath>
 #include <cstdio>
+#include <functional>
 #include <array>
 #include <vector>
 
@@ -166,7 +168,84 @@ struct BuiltScene {
     std::vector<CapPrim> prims;
   };
   CapPrimIndex capPrims;
+
+  // Caps of the group clip planes (ClipContext::caps). A cap is a user
+  // geometry in `scene`, but its hits are reported as Sphere hits (its
+  // record has GeomKind::Sphere) with a primID at or beyond planeCapEntry0:
+  // one entry per cap face is appended to the sphere side tables (color,
+  // material, group, ...), so every place that shades or classifies a hit
+  // by kind handles a cap as a flat primitive without knowing about it. The
+  // normal comes from the hit's Ng, as for a sphere. Only the exact color of
+  // a Grid cap is looked up apart (planeCapColor). 0xFFFFFFFF: no caps.
+  uint32_t planeCapEntry0 = 0xFFFFFFFFu;
+  // Borrowed: the context of Scene::groupClipPlanes (null without planes).
+  const struct ClipContext* clip = nullptr;
 };
+
+// The sphere or cylinder cap at P (on the plane of `ix`), or -1: the sphere
+// with the least power distance |P - c|^2 - r^2 among those containing P,
+// else the cylinder with the least (distance from the axis)^2 - r^2 among
+// those containing P between its flat ends. `skip(group)` leaves the
+// primitives of a group out (the slab cap of a group whose clip plane cuts P).
+template <class Skip>
+inline int clipCapPrimAt(const BuiltScene::CapPrimIndex& ix, const Vec3& P,
+                         Skip skip) {
+  if (ix.prims.empty()) return -1;
+  const float u = dot(P - ix.origin, ix.right);
+  const float v = dot(P - ix.origin, ix.up);
+  const int i = int(std::floor((u - ix.u0) / ix.cell));
+  const int j = int(std::floor((v - ix.v0) / ix.cell));
+  if (i < 0 || j < 0 || i >= ix.nu || j >= ix.nv) return -1;
+  const std::size_t c = std::size_t(j) * std::size_t(ix.nu) + std::size_t(i);
+  int bestSph = -1, bestCyl = -1;
+  float pSph = 0.0f, pCyl = 0.0f;
+  for (uint32_t k = ix.cellStart[c]; k < ix.cellStart[c + 1]; ++k) {
+    const uint32_t id = ix.cellItems[k];
+    const BuiltScene::CapPrim& cp = ix.prims[id];
+    if (skip(cp.group)) continue;
+    const float r2 = cp.radius * cp.radius;
+    if (!cp.isCyl) {
+      const Vec3 d = P - cp.a;
+      const float p = dot(d, d) - r2;
+      if (p < 0.0f && (bestSph < 0 || p < pSph)) {
+        bestSph = int(id);
+        pSph = p;
+      }
+      continue;
+    }
+    const Vec3 ax = cp.b - cp.a;
+    const float l2 = dot(ax, ax);
+    const float t = l2 > 0.0f ? dot(P - cp.a, ax) / l2 : 0.0f;
+    if (t < 0.0f || t > 1.0f) continue;
+    const Vec3 q = P - (cp.a + ax * t);
+    const float p = dot(q, q) - r2;
+    if (p < 0.0f && (bestCyl < 0 || p < pCyl)) {
+      bestCyl = int(id);
+      pCyl = p;
+    }
+  }
+  return bestSph >= 0 ? bestSph : bestCyl;
+}
+inline int clipCapPrimAt(const BuiltScene::CapPrimIndex& ix, const Vec3& P) {
+  return clipCapPrimAt(ix, P, [](uint16_t) { return false; });
+}
+
+// Fill `ix` with the spheres and cylinders whose section by the plane
+// through `origin` with unit normal `dir` is not empty, binned on the plane
+// along `right` / `up`. `style(group)` gives the cap style of a primitive's
+// group, or null when its group does not cap its primitives.
+void buildCapPrimIndex(
+    const Scene& scene, const Vec3& origin, const Vec3& dir, const Vec3& right,
+    const Vec3& up, const std::function<const ClipCapStyle*(uint16_t)>& style,
+    BuiltScene::CapPrimIndex& ix);
+
+// A committed scene of the triangles of `m` whose group passes `capped`,
+// positions only, for counting crossings; null when there are none. `grp`
+// receives the group of each triangle (primID order). Throws
+// std::runtime_error on an Embree error.
+RTCScene buildCountScene(RTCDevice device, const Mesh& m,
+                         const std::function<bool(uint16_t)>& capped,
+                         std::vector<uint16_t>& grp);
 
 // Build and commit every Embree geometry for `scene` on `device`, returning the
 // committed RTCScene and its side tables. Throws std::runtime_error (after
@@ -174,9 +253,14 @@ struct BuiltScene {
 // `buildEdgeTables` (= RenderOptions::strokeEdges.enable) additionally fills the
 // per-primitive global material-index side-tables used by the edge G-buffer
 // capture; when false those tables stay empty (no extra allocation, byte-identical).
+// `clip` (the context of Scene::groupClipPlanes, or null) receives the clip
+// filters of the geometries that hold clipped primitives; it must outlive the
+// returned scene.
+struct ClipContext;
 BuiltScene buildEmbreeScene(RTCDevice device, const Scene& scene,
                             bool buildEdgeTables = false,
-                            bool forceAxisTables = false);
+                            bool forceAxisTables = false,
+                            ClipContext* clip = nullptr);
 
 // Build BuiltScene::capScene / capTriGroup from Scene::clipCapMesh (the
 // triangles of the groups whose cap is not Off), and BuiltScene::capPrims

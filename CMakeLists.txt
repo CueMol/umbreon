@@ -119,6 +119,7 @@ if(EMBREE_LINK AND TBB_LINK)
     src/umbreon/render/embree_renderer.cpp
     src/umbreon/render/scene_build.cpp
     src/umbreon/render/curve_build.cpp
+    src/umbreon/render/clip_context.cpp
     src/umbreon/render/pipeline.cpp
     src/umbreon/render/render_progress.cpp
     src/umbreon/experimental/irradiance_cache/denoise_atrous.cpp

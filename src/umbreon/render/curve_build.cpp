@@ -1,4 +1,5 @@
 #include "render/curve_build.hpp"
+#include "render/clip_context.hpp"
 
 #include <array>
 #include <cstring>
@@ -169,7 +170,8 @@ unsigned int attachChains(RTCDevice device, RTCScene rscene,
 
 void buildCylinderGeometry(RTCDevice device, RTCScene rscene, const Scene& scene,
                            const std::vector<Vec3>& bakeOffsets, BuiltScene& out,
-                           bool buildEdgeTables, bool forceAxisTables) {
+                           bool buildEdgeTables, bool forceAxisTables,
+                           ClipContext* clip) {
   if (scene.cylinders.empty()) return;
 
   // Per-segment axis side tables are only needed when an anisotropic
@@ -238,6 +240,7 @@ void buildCylinderGeometry(RTCDevice device, RTCScene rscene, const Scene& scene
         attachChains(device, rscene, vbuf, ibuf, fbuf, 0xFFFFFFFFu, g);
     if (id >= out.records.size()) out.records.resize(id + 1);
     out.records[id] = {GeomKind::Cylinder, g};
+    attachClipFilter(clip, g, GeomKind::Cylinder);
     rtcReleaseGeometry(g);
   }
 
@@ -267,6 +270,7 @@ void buildCylinderGeometry(RTCDevice device, RTCScene rscene, const Scene& scene
         attachChains(device, rscene, vbuf, ibuf, fbuf, kEdgeGeomMask, g);
     if (id >= out.records.size()) out.records.resize(id + 1);
     out.records[id] = {GeomKind::EdgeLine, g};
+    attachClipFilter(clip, g, GeomKind::EdgeLine);
     rtcReleaseGeometry(g);
   }
 
@@ -334,6 +338,7 @@ void buildCylinderGeometry(RTCDevice device, RTCScene rscene, const Scene& scene
     unsigned int id = rtcAttachGeometry(rscene, g);
     if (id >= out.records.size()) out.records.resize(id + 1);
     out.records[id] = {GeomKind::CylinderCapped, g};
+    attachClipFilter(clip, g, GeomKind::CylinderCapped);
     rtcReleaseGeometry(g);
   }
 }
@@ -344,7 +349,7 @@ void buildCylinderGeometry(RTCDevice device, RTCScene rscene, const Scene& scene
 // tangent-continuous arcs of one circle join without overlap.
 void buildEdgeArcGeometry(RTCDevice device, RTCScene rscene, const Scene& scene,
                           const std::vector<Vec3>& bakeOffsets,
-                          BuiltScene& out) {
+                          BuiltScene& out, ClipContext* clip) {
   if (scene.edgeArcs.empty()) return;
   const std::size_t segs = scene.edgeArcs.size() * bakeOffsets.size();
   std::vector<float> vbuf;
@@ -387,6 +392,7 @@ void buildEdgeArcGeometry(RTCDevice device, RTCScene rscene, const Scene& scene,
   const unsigned int id = rtcAttachGeometry(rscene, g);
   if (id >= out.records.size()) out.records.resize(id + 1);
   out.records[id] = {GeomKind::EdgeArc, g};
+  attachClipFilter(clip, g, GeomKind::EdgeArc);
   rtcReleaseGeometry(g);
 }
 

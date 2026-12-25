@@ -276,13 +276,17 @@ struct Mesh {
     return index.empty() ? static_cast<uint32_t>(corner) : index[corner];
   }
 
+  // triIdx may be an Embree primID of the built scene: with
+  // Scene::instanceOffsets the triangles are baked once per offset, copy c of
+  // triangle t getting primID c * triangleCount() + t. The per-triangle
+  // tables hold one entry per source triangle, so the index wraps.
   const Material& materialForTri(std::size_t triIdx) const {
     if (triMaterialId.empty()) return material;
-    return materials[triMaterialId[triIdx]];
+    return materials[triMaterialId[triIdx % triMaterialId.size()]];
   }
 
   uint16_t groupForTri(std::size_t triIdx) const {
-    return triGroupId.empty() ? 0 : triGroupId[triIdx];
+    return triGroupId.empty() ? 0 : triGroupId[triIdx % triGroupId.size()];
   }
 
   uint8_t edgeModeForTri(std::size_t triIdx) const {
@@ -449,6 +453,8 @@ struct ClipCapGrid {
   std::vector<Vec4> colors;
 };
 
+// (GroupClipPlane, which uses ClipCapStyle, is declared after it below.)
+
 // Slab cap of the spheres and cylinders of a transparency group (CueMol atoms
 // and bonds), apart from the cap of its closed solid (ClipCapStyle::mode):
 //   Off    no cap (the default).
@@ -480,6 +486,28 @@ struct ClipCapStyle {
   // not 0), so overlapping closed parts with consistently oriented faces
   // make one solid, their union (CueMol's tubes and cartoons).
   bool winding = false;
+};
+
+// Clip plane of a transparency group (CueMol: the clip plane of a renderer).
+// The part of the group's geometry in the half space
+// dot(normal, x - point) < 0 does not exist: no ray of any kind hits it, so
+// it is neither seen nor casts shadows, occlusion or indirect light. Other
+// groups are not cut. Unlike the slab (Scene::clipNear / clipFar), which
+// only hides geometry from the camera, this removes it from the scene.
+struct GroupClipPlane {
+  uint16_t group = 0;
+  Vec3 normal{0.0f, 0.0f, 1.0f};  // into the kept side (any length > 0)
+  Vec3 point;                     // a point on the plane
+  // Cap of the cut: the section of the group's closed solid
+  // (Scene::clipCapMesh, shared with the slab cap) and of its spheres and
+  // cylinders by the plane, as a flat face on the plane. Off by default (the
+  // cut stays open). mode / color / material / grid / winding / prims /
+  // primColor / meshBehind read as for the slab cap, with cap.grid laid out
+  // on this plane. Unlike the slab cap, this cap is ordinary geometry: it is
+  // lit, shadowed and seen by secondary rays like any surface, so what stays
+  // in front of it shades it. This style is separate from
+  // Scene::groupClipCap[group], the slab cap of the same group.
+  ClipCapStyle cap;
 };
 
 // --------------------------------------------------------------------------
@@ -603,6 +631,12 @@ struct Scene {
     }
     return false;
   }
+
+  // Clip planes of transparency groups (see GroupClipPlane), in the
+  // coordinates of the geometry. At most one per group: render() throws
+  // std::invalid_argument for a group given twice or a zero normal. Empty
+  // (the default) leaves every code path and the output as without them.
+  std::vector<GroupClipPlane> groupClipPlanes;
 
   // Group-alpha (section) transparency realized as a blendpng-equivalent
   // multi-pass post-blend (see GroupBlend above): one pass per DISTINCT alpha

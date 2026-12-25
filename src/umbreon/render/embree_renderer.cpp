@@ -29,6 +29,7 @@
 #include "integrator/pt2/pt2_reflect.hpp"
 #include "integrator/pt2/pt2_spatial.hpp"
 #include "render/scene_build.hpp"
+#include "render/clip_context.hpp"
 #include "shading/secondary_rays.hpp"
 #include "shading/transparency.hpp"
 
@@ -303,6 +304,9 @@ void EmbreeRenderer::releaseEmbree() {
     rtcReleaseScene(capScene_);
     capScene_ = nullptr;
   }
+  // after the scenes: their callbacks read it
+  delete clip_;
+  clip_ = nullptr;
   if (device_) {
     // A shared device belongs to the caller (setSharedDevice); only a device
     // this renderer created is released here.
@@ -1338,11 +1342,18 @@ FrameResult EmbreeRenderer::render(const Scene& scene, const RenderOptions& opt,
   BuiltScene built;
   const auto tBvh0 = std::chrono::high_resolution_clock::now();
   try {
+    // Clip planes of groups: the context the Embree filters read. It is
+    // owned here before the build, so it outlives the scene on every path
+    // (releaseEmbree() frees it after the scene).
+    clip_ = makeClipContext(scene);
     built = buildEmbreeScene(
         device, scene, opt.strokeEdges.enable,
         /*forceAxisTables=*/opt.hatch.enable &&
-            opt.hatch.uvSource == HatchUvSource::Analytic);
+            opt.hatch.uvSource == HatchUvSource::Analytic,
+        clip_);
   } catch (...) {
+    delete clip_;
+    clip_ = nullptr;
     if (device != sharedDevice_) rtcReleaseDevice(device);
     throw;
   }

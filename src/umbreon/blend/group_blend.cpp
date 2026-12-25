@@ -97,6 +97,14 @@ void applyHideGroups(const Scene& s, const std::vector<uint8_t>& hide,
       out.groupClipCap[g].mode = ClipCapMode::Off;
       out.groupClipCap[g].prims = ClipCapPrimMode::Off;
     }
+  // ... nor the cap of its clip plane (the plane itself stays: it cuts
+  // nothing once the group's geometry is gone).
+  out.groupClipPlanes = s.groupClipPlanes;
+  for (GroupClipPlane& gp : out.groupClipPlanes)
+    if (hidden(gp.group)) {
+      gp.cap.mode = ClipCapMode::Off;
+      gp.cap.prims = ClipCapPrimMode::Off;
+    }
 }
 
 /// One veil: the blend entries that share an alpha, and that alpha.

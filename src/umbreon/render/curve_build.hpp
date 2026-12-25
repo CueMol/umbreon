@@ -30,13 +30,14 @@ namespace detail {
 void buildCylinderGeometry(RTCDevice device, RTCScene rscene, const Scene& scene,
                            const std::vector<Vec3>& bakeOffsets, BuiltScene& out,
                            bool buildEdgeTables = false,
-                           bool forceAxisTables = false);
+                           bool forceAxisTables = false,
+                           ClipContext* clip = nullptr);
 
 // Build the object-space edge arc geometry (Scene::edgeArcs, round cubic
 // Bezier curves, edge ray mask) and its side tables. No-op without arcs.
 void buildEdgeArcGeometry(RTCDevice device, RTCScene rscene, const Scene& scene,
                           const std::vector<Vec3>& bakeOffsets,
-                          BuiltScene& out);
+                          BuiltScene& out, ClipContext* clip = nullptr);
 
 }  // namespace detail
 }  // namespace umbreon
