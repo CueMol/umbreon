@@ -279,6 +279,22 @@ RenderTask renderAsync(Scene scene, RenderOptions opt);  // 即 return（scene/o
 | `groupBlend` | `vector<GroupBlend>` | section の group alpha。**同じ alpha の entry は 1 つの veil** としてまとめられ（許容 1e-4、最初に現れた entry が veil の alpha とパス順を決める）、`render()` が veil 毎の不透明パスを追加レンダリングして、最終（表示エンコード後の）フレームを blendpng と等価にブレンドする: `out = (1-Σaᵢ)·render(全 blend グループ除外) + Σaᵢ·render(veil i のみ表示)`（i は **veil** を走る）。パス数 = **異なる alpha の数** + 1。異なる alpha の総和が 1 を超えると背景係数は負になり（意図された値）、veil が**重なった**画素ではその負係数が背後を反転させる（暗いインクが周囲より明るくなる）。`render()` はこの場合に警告を 1 行出す |
 | `clipCapMesh` | `Mesh` | slab の蓋（clip cap）を数える閉じた立体。描画はされず、一次光線の交点を数えるだけ。`triGroupId` で `groupClipCap` の group を指す。下記 |
 | `groupClipCap` | `vector<ClipCapStyle>` | group ごとの蓋の塗り方（`mode` = `Off` / `Solid` / `Grid`、`color`、`material`、`grid`）と、球・棒の蓋（`prims` = `Off` / `Own` / `Solid`、`primColor`）、立体の蓋を球・棒の蓋の奥に置くか（`meshBehind`）、数え方（`winding`）。空 or 全て `Off` なら蓋無し（`clipCapEnabled()`） |
+| `groupClipPlanes` | `vector<GroupClipPlane>` | group ごとの clip plane（`group`、`normal` = 残す側を向く法線、`point` = 面上の点。形と同じ座標）。1 group に 1 枚。空なら何もしない。下記 |
+
+**group ごとの clip plane（`groupClipPlanes`）**: その group の形のうち、`dot(normal, x - point) < 0` の側にある部分を
+**無いもの**として扱う。CueMol の「renderer ごとの clipping plane」に当たる。
+
+- 一次光線だけでなく、透明の walk・影・AO・GI・反射・輪郭線の probe の**全部の光線**が、切った部分に当たらない。
+  切った部分は見えず、影・遮蔽・間接光も落とさない。ほかの group は切られない。
+- slab（`clipNear` / `clipFar`）との違い: slab は視点から隠すだけ（二次光線は切らない）。こちらは形を取り除く。
+  両方を同時に使える。
+- 球・棒（`spheres` / `cylinders`）は、切った後に内側の面を見せない（切り口は穴になる）。mesh は裏面が見える。
+- 1 つの group に 2 枚、または長さ 0 の法線を渡すと、`render()` が `std::invalid_argument` を投げる。
+- 仕組み: その group の形を含む Embree の geometry に filter を登録し、切る側の交点を断る。面が 1 枚も無い scene
+  では登録せず、経路も出力も変わらない。面のある scene では、filter を登録した geometry の traversal が
+  交点ごとに callback を呼ぶ分だけ遅くなる。
+- 対応していないもの: 発光する形（emissive）を切った場合、切った部分も光源として sample される。object-space の
+  輪郭線は切る前の形から作る（線そのものは面で切れる）。
 
 **slab の蓋（`clipCapMesh` / `groupClipCap`）**: view の near clip（`Scene::clipNear`）が閉じた立体を切ったとき、
 切り口を near 面の上の平らな面で塞ぐ。

@@ -453,6 +453,8 @@ struct ClipCapGrid {
   std::vector<Vec4> colors;
 };
 
+// (GroupClipPlane, which uses ClipCapStyle, is declared after it below.)
+
 // Slab cap of the spheres and cylinders of a transparency group (CueMol atoms
 // and bonds), apart from the cap of its closed solid (ClipCapStyle::mode):
 //   Off    no cap (the default).
@@ -484,6 +486,18 @@ struct ClipCapStyle {
   // not 0), so overlapping closed parts with consistently oriented faces
   // make one solid, their union (CueMol's tubes and cartoons).
   bool winding = false;
+};
+
+// Clip plane of a transparency group (CueMol: the clip plane of a renderer).
+// The part of the group's geometry in the half space
+// dot(normal, x - point) < 0 does not exist: no ray of any kind hits it, so
+// it is neither seen nor casts shadows, occlusion or indirect light. Other
+// groups are not cut. Unlike the slab (Scene::clipNear / clipFar), which
+// only hides geometry from the camera, this removes it from the scene.
+struct GroupClipPlane {
+  uint16_t group = 0;
+  Vec3 normal{0.0f, 0.0f, 1.0f};  // into the kept side (any length > 0)
+  Vec3 point;                     // a point on the plane
 };
 
 // --------------------------------------------------------------------------
@@ -607,6 +621,12 @@ struct Scene {
     }
     return false;
   }
+
+  // Clip planes of transparency groups (see GroupClipPlane), in the
+  // coordinates of the geometry. At most one per group: render() throws
+  // std::invalid_argument for a group given twice or a zero normal. Empty
+  // (the default) leaves every code path and the output as without them.
+  std::vector<GroupClipPlane> groupClipPlanes;
 
   // Group-alpha (section) transparency realized as a blendpng-equivalent
   // multi-pass post-blend (see GroupBlend above): one pass per DISTINCT alpha

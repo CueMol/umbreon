@@ -1,4 +1,5 @@
 #include "render/scene_build.hpp"
+#include "render/clip_context.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -16,7 +17,8 @@ namespace {
 
 // --- triangle mesh (de-indexed, replicated per instance offset) ---
 void buildTriangleMesh(RTCDevice device, RTCScene rscene, const Mesh& m,
-                       const std::vector<Vec3>& bakeOffsets, BuiltScene& out) {
+                       const std::vector<Vec3>& bakeOffsets, BuiltScene& out,
+                       ClipContext* clip) {
   if (m.vertexCount() < 3 || m.triangleCount() == 0) return;
 
   const std::size_t baseV = m.vertexCount();
@@ -86,13 +88,14 @@ void buildTriangleMesh(RTCDevice device, RTCScene rscene, const Mesh& m,
   unsigned int id = rtcAttachGeometry(rscene, g);
   if (id >= out.records.size()) out.records.resize(id + 1);
   out.records[id] = {GeomKind::Mesh, g};
+  attachClipFilter(clip, g, GeomKind::Mesh);
   rtcReleaseGeometry(g);
 }
 
 // --- spheres (CueMol balls / silhouette joints) ---
 void buildSpheres(RTCDevice device, RTCScene rscene, const Scene& scene,
                   const std::vector<Vec3>& bakeOffsets, BuiltScene& out,
-                  bool buildEdgeTables) {
+                  bool buildEdgeTables, ClipContext* clip) {
   if (scene.spheres.empty()) return;
 
   const std::size_t n = scene.spheres.size() * bakeOffsets.size();
@@ -127,13 +130,15 @@ void buildSpheres(RTCDevice device, RTCScene rscene, const Scene& scene,
   unsigned int id = rtcAttachGeometry(rscene, g);
   if (id >= out.records.size()) out.records.resize(id + 1);
   out.records[id] = {GeomKind::Sphere, g};
+  attachClipFilter(clip, g, GeomKind::Sphere);
   rtcReleaseGeometry(g);
 }
 
 }  // namespace
 
 BuiltScene buildEmbreeScene(RTCDevice device, const Scene& scene,
-                            bool buildEdgeTables, bool forceAxisTables) {
+                            bool buildEdgeTables, bool forceAxisTables,
+                            ClipContext* clip) {
   BuiltScene out;
   RTCScene rscene = rtcNewScene(device);
   out.scene = rscene;
@@ -167,16 +172,20 @@ BuiltScene buildEmbreeScene(RTCDevice device, const Scene& scene,
     // Each builder attaches its geometry and appends its geomID record (and,
     // for the flat outline primitives, the primID side tables the shader
     // reads back).
-    buildTriangleMesh(device, rscene, scene.mesh, bakeOffsets, out);
-    buildSpheres(device, rscene, scene, bakeOffsets, out, buildEdgeTables);
+    buildTriangleMesh(device, rscene, scene.mesh, bakeOffsets, out, clip);
+    buildSpheres(device, rscene, scene, bakeOffsets, out, buildEdgeTables,
+                 clip);
     buildCylinderGeometry(device, rscene, scene, bakeOffsets, out,
-                          buildEdgeTables, forceAxisTables);
-    buildEdgeArcGeometry(device, rscene, scene, bakeOffsets, out);
+                          buildEdgeTables, forceAxisTables, clip);
+    buildEdgeArcGeometry(device, rscene, scene, bakeOffsets, out, clip);
 
     rtcCommitScene(rscene);
     if (RTCError err = rtcGetDeviceError(device); err != RTC_ERROR_NONE)
       throw std::runtime_error(std::string("embree scene build failed: ") +
                                rtcErrorString(err));
+    // The clip filters read the primID -> group tables from the context
+    // (nothing is traced before this returns).
+    if (clip != nullptr) adoptClipTables(*clip, scene, out);
   } catch (...) {
     rtcReleaseScene(rscene);
     throw;

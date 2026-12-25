@@ -7,6 +7,7 @@
 // front hit is at view-z 9 and the interior back-wall hit at view-z 11.
 #include <cstddef>
 #include <cstdint>
+#include <stdexcept>
 
 #include "render_test_util.hpp"
 #include "test_util.hpp"
@@ -247,6 +248,105 @@ int main() {
                 f.color[kCenterRgba + 1] < 1e-4f);
     s.check("sphere caps: own color beyond the radical plane",
             approx(f.color[right + 1], capLit, 1e-3f) && f.color[right] < 1e-4f);
+  }
+
+  // --- clip planes of groups (Scene::groupClipPlanes). The 5x5 ortho image
+  // samples x = -1.6, -0.8, 0, 0.8, 1.6 along the middle row; the unit
+  // sphere covers the three inner columns.
+  const std::size_t kLeft = (2 * 5 + 1) * 4, kRight = (2 * 5 + 3) * 4;
+  auto isBg = [&](const umbreon::FrameResult& f, std::size_t at) {
+    return f.color[at] < 1e-4f && approx(f.color[at + 2], bg.z, 1e-4f);
+  };
+  auto isRed = [&](const umbreon::FrameResult& f, std::size_t at) {
+    return f.color[at] > 0.1f && f.color[at + 2] < 0.5f;
+  };
+
+  // A plane across the view direction keeps x >= 0.4 of the sphere: the cut
+  // side shows the background (neither the removed near side nor the inside
+  // of the far side), the kept side the sphere.
+  {
+    umbreon::Scene sc = scene();
+    umbreon::GroupClipPlane gp;
+    gp.group = 0;
+    gp.normal = umbreon::Vec3{2.0f, 0.0f, 0.0f};  // any length
+    gp.point = umbreon::Vec3{0.4f, 0.0f, 0.0f};
+    sc.groupClipPlanes.push_back(gp);
+    umbreon::FrameResult f = umbreon::render(sc, o);
+    s.check("group plane: cut side of the sphere -> background",
+            isBg(f, kLeft) && isBg(f, kCenterRgba));
+    s.check("group plane: kept side of the sphere stays", isRed(f, kRight));
+
+    // The plane of another group does not cut this sphere.
+    sc.groupClipPlanes[0].group = 1;
+    f = umbreon::render(sc, o);
+    s.check("group plane: a sphere of another group is not cut",
+            isRed(f, kLeft) && isRed(f, kCenterRgba) && isRed(f, kRight));
+  }
+
+  // A mesh is cut the same way (quad in z = 0, plane keeps x >= 0).
+  {
+    umbreon::Scene sc;
+    sc.camera = makeOrthoCam();
+    sc.lights.push_back(makeKeyLight());
+    sc.background = bg;
+    sc.mesh = makeQuad(red);
+    umbreon::GroupClipPlane gp;
+    gp.normal = umbreon::Vec3{1.0f, 0.0f, 0.0f};
+    sc.groupClipPlanes.push_back(gp);
+    umbreon::FrameResult f = umbreon::render(sc, o);
+    s.check("group plane: cut side of the mesh -> background", isBg(f, kLeft));
+    s.check("group plane: kept side of the mesh stays", isRed(f, kRight));
+  }
+
+  // The removed part does not exist for secondary rays either. A sphere
+  // (group 1) hangs between the head-on light and a quad (group 0): it hides
+  // the quad center and shadows it. Cut the whole sphere away and the center
+  // shows the quad, lit (0.2 + 0.8 * 0.5 = 0.6), not in shadow (0.2).
+  {
+    umbreon::Scene sc;
+    sc.camera = makeOrthoCam();
+    sc.lights.push_back(makeKeyLight());
+    sc.background = bg;
+    sc.mesh = makeQuad(red);
+    umbreon::Sphere sp;
+    sp.center = {0, 0, 3};
+    sp.radius = 1.0f;
+    sp.color = umbreon::Vec4{0.0f, 1.0f, 0.0f, 1.0f};
+    sp.material = mat;
+    sp.group = 1;
+    sc.spheres.push_back(sp);
+    umbreon::RenderOptions os = o;
+    os.shadows = true;
+
+    umbreon::FrameResult f = umbreon::render(sc, os);
+    s.check("no group plane: the sphere hides the quad center",
+            f.color[kCenterRgba + 1] > 0.3f && f.color[kCenterRgba] < 0.1f);
+
+    umbreon::GroupClipPlane gp;
+    gp.group = 1;
+    gp.normal = umbreon::Vec3{0.0f, 0.0f, 1.0f};
+    gp.point = umbreon::Vec3{0.0f, 0.0f, 100.0f};  // the sphere is all below
+    sc.groupClipPlanes.push_back(gp);
+    f = umbreon::render(sc, os);
+    s.check("group plane: the removed sphere is not seen",
+            f.color[kCenterRgba + 1] < 1e-4f);
+    s.check("group plane: the removed sphere casts no shadow",
+            approx(f.color[kCenterRgba], 0.6f, 1e-3f));
+  }
+
+  // Invalid planes are refused.
+  {
+    umbreon::Scene sc = scene();
+    umbreon::GroupClipPlane gp;
+    sc.groupClipPlanes.push_back(gp);
+    sc.groupClipPlanes.push_back(gp);
+    bool threw = false;
+    try {
+      umbreon::render(sc, o);
+    } catch (const std::invalid_argument&) {
+      threw = true;
+    }
+    s.check("group plane: two planes for one group are refused", threw);
   }
 
   return s.report();

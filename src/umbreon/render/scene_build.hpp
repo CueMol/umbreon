@@ -174,9 +174,14 @@ struct BuiltScene {
 // `buildEdgeTables` (= RenderOptions::strokeEdges.enable) additionally fills the
 // per-primitive global material-index side-tables used by the edge G-buffer
 // capture; when false those tables stay empty (no extra allocation, byte-identical).
+// `clip` (the context of Scene::groupClipPlanes, or null) receives the clip
+// filters of the geometries that hold clipped primitives; it must outlive the
+// returned scene.
+struct ClipContext;
 BuiltScene buildEmbreeScene(RTCDevice device, const Scene& scene,
                             bool buildEdgeTables = false,
-                            bool forceAxisTables = false);
+                            bool forceAxisTables = false,
+                            ClipContext* clip = nullptr);
 
 // Build BuiltScene::capScene / capTriGroup from Scene::clipCapMesh (the
 // triangles of the groups whose cap is not Off), and BuiltScene::capPrims
